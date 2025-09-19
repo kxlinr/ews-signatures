@@ -1,0 +1,1192 @@
+---
+title: "Signature 5FCV Extraction"
+author: "Kristi Lin-Rahardja"
+date: "2025-02-27"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r pkgs, message=FALSE}
+library(here)
+library(EBSeq)
+library(pheatmap)
+library(grid)
+library(gridExtra)
+library(RColorBrewer)
+library(patchwork)
+library(tidyverse)
+
+conflicted::conflict_prefer("select", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+```
+
+Define the threshold for what fraction of sens/res to compare
+
+```{r set_thresh}
+threshold = 1/5 #currently can choose bw 1/3, 1/5 and 1/10
+```
+
+
+# Load Data
+
+Load the counts and sample list
+
+```{r load_expr}
+#raw ct matrix
+cts = as.matrix(na.omit(readRDS(here("Data", "Sequencing", "counts", "all_raw_counts.rds")) %>% 
+  pivot_wider(id_cols=gene_symbol,
+              names_from=sample_id,
+              values_from=raw_count_avg,
+              values_fn = mean)))
+rownames(cts) = cts[,"gene_symbol"]
+cts = cts[,-1]
+class(cts) = "numeric"
+```
+
+```{r load_samples}
+#sample lists of top and bot response
+samples = readRDS(here("Data", "Collateral Screens",
+                       paste0("all_drugs_seq_list_", round(threshold, 3), ".rds"))) %>%
+  mutate(id = case_when(substr(id, start=1, stop=2)=="WT" ~ "WT_0",
+                        TRUE~id)) #make the WT tag match the ct matrix
+
+drugs = as.character(unique(samples$drug))
+
+cts2 = readRDS(here("Data", "Sequencing", "counts", "norm_counts.rds"))
+#omit the samples we didn't sequence
+sequenced_samples = gsub("\\.", "_",
+                         toupper(unique(cts2$sample_id)))
+samples = samples %>%
+  filter(id %in% sequenced_samples) %>%
+  mutate(id2 = tolower(gsub("_", "\\.", id)))
+
+rm(sequenced_samples)
+```
+
+
+
+# Helper functions
+
+Separate Folds
+
+```{r set_folds}
+#set a seed, then pick out a random 80% of the data to continue with
+set_fold = function(seed, pct = 0.8, count_data = cts, samp_list = samples){
+  set.seed((seed*10)+323)
+  
+  fold_size = round(length(unique(samp_list$id2)) * 0.8) #how many samples tp pick
+  all_samp = unique(samp_list$id2)
+
+  # assign each sample to a fold (1 to 5)
+  fold_ids <- sample(rep(1:5, length.out = length(all_samp)))
+  names(all_samp) = fold_ids
+  fold1 = unname(all_samp[which(names(all_samp)=="1")])
+  fold2 = unname(all_samp[which(names(all_samp)=="2")])
+  fold3 = unname(all_samp[which(names(all_samp)=="3")])
+  fold4 = unname(all_samp[which(names(all_samp)=="4")])
+  fold5 = unname(all_samp[which(names(all_samp)=="5")])
+  
+  fold_data = list(fold1 = list(expr = as.data.frame(count_data) %>% 
+                                  select(all_of(c(fold2, fold3, fold4, fold5))),
+                                dr = samp_list %>% 
+                                  filter(id2 %in% c(fold2, fold3, fold4, fold5))),
+                   
+                   fold2 = list(expr = as.data.frame(count_data) %>% 
+                                  select(all_of(c(fold1, fold3, fold4, fold5))),
+                                dr = samp_list %>% 
+                                  filter(id2 %in% c(fold1, fold3, fold4, fold5))),
+                   
+                   fold3 = list(expr = as.data.frame(count_data) %>% 
+                                  select(all_of(c(fold1, fold2, fold4, fold5))),
+                                dr = samp_list %>% 
+                                  filter(id2 %in% c(fold1, fold2, fold4, fold5))),
+                   
+                   fold4 = list(expr = as.data.frame(count_data) %>% 
+                                  select(all_of(c(fold1, fold2, fold3, fold5))),
+                                dr = samp_list %>% 
+                                  filter(id2 %in% c(fold1, fold2, fold3, fold5))),
+                   
+                   fold5 = list(expr = as.data.frame(count_data) %>% 
+                                  select(all_of(c(fold1, fold2, fold3, fold4))),
+                                dr = samp_list %>% 
+                                  filter(id2 %in% c(fold1, fold2, fold3, fold4)))
+                   )
+
+  return(fold_data)  
+}
+```
+
+
+Differentiate between DE genes that are upregulated or downregulated in sens/res samples
+
+```{r updown}
+updown = function(expr, de_genes, samp_list,type){ #norm count data; vector of dif expr genes; subsetted sample reference
+
+  if(type=="temporal"){
+    sens_cl = samp_list %>%
+      filter(level=="bot")
+    res_cl = samp_list %>%
+      filter(level=="top")
+  } else if (type=="static"){
+    sens_cl = samp_list %>%
+      filter(level==0)
+    res_cl = samp_list %>%
+      filter(level==10)
+  }
+  
+  
+  if(length(de_genes) == 1){
+    expr_s = t(as.data.frame(expr[c(de_genes),c(sens_cl$id)]))
+    expr_r = t(as.data.frame(expr[c(de_genes),c(res_cl$id)]))
+    rownames(expr_s) = de_genes
+    rownames(expr_r) = de_genes
+  } else {
+    expr_s = as.matrix(expr[c(de_genes),c(sens_cl$id)])
+    expr_r = as.matrix(expr[c(de_genes),c(res_cl$id)])
+  }
+
+  if((unique(rownames(expr_r) == rownames(expr_s)) != TRUE)){
+      print("Rownames do not match b/w R and S exprs matrices.")
+      print(paste("Check data for", drug_name))
+    
+      de_updown = list(up = NA,
+                     down = NA,
+                     other = NA)
+    } else {
+    
+    up_genes = vector() #up genes in SENSITIVE or TIME 0
+    down_genes = vector() #down genes in SENSITIVE or TIME 0
+    other = vector()
+    
+    for(i in 1:length(de_genes)){
+      if(rowMeans(expr_s)[i] > rowMeans(expr_r)[i]){
+        up_genes[i] = de_genes[i]
+      } else if (rowMeans(expr_s)[i] < rowMeans(expr_r)[i]){
+        down_genes[i] = de_genes[i]
+      } else {
+        other[i] = de_genes[i]
+      }
+    }
+    
+    up_genes = na.omit(up_genes)
+    down_genes = na.omit(down_genes)
+    
+    de_updown = list(up = up_genes,
+                     down = down_genes,
+                     other = other)
+    }
+  
+  
+  return(de_updown)
+}
+```
+
+
+EBseq normalizes the data for us, so we need to input the raw data. Inputs for the function are as follows:
+
+`data`: matrix of *G* x *S*. These values should exhibit raw counts, without normalization across samples
+`condition`: a Factor vector of length *S* that indicates to which condition each sample belongs
+`sizeFactors`: library size factor ls for each sample s. can use `Sizes=MedianNorm(GeneMat)` or `sizes=QuantileNorm(GeneMat,.75)`
+`maxround`: number of iterations. used 15, as done in the pilot data
+
+```{r de}
+de_ebseq = function(exprs, dr, drug_name, type){
+  
+  print(paste("Running EBSeq for", drug_name))
+  
+  #subset the data for this drug
+  samp_list = dr %>%
+    filter(drug == drug_name) %>%
+    mutate(id = gsub("_", "\\.", tolower(id))) 
+  
+  cts_subset = as.matrix(exprs[,c(samp_list$id)])
+  
+  #sanity check
+  if(length(samp_list$level) != ncol(cts_subset)){
+    print(paste("Sample list length does not match # cols of the count matrix for", drug_name))
+  }
+  
+  if(length(unique(samp_list$level))==2){
+    #run the DE analysis
+  eb = EBTest(Data=cts_subset, 
+              Conditions=samp_list$level,
+              sizeFactors=QuantileNorm(cts_subset, 0.75), 
+              maxround = 1)
+    eb_res = GetDEResults(eb)
+  
+    if(length(eb_res$DEfound) != 0){
+      eb_genes = updown(expr=eb$DataNorm,
+                      de_genes=eb_res$DEfound,
+                      samp_list = samp_list,
+                      type=type)
+    } else {
+      print(paste("No DE genes found for", drug_name))
+      eb_genes = list(up = NA,
+                     down = NA,
+                     other = NA)
+    }
+  
+  } else {
+     eb_genes = list(up = NA,
+                     down = NA,
+                     other = NA)
+  }
+  
+  return(eb_genes)
+}
+```
+
+
+# Run DE
+
+Run the functions defined above and store results for each drug/sig in a list
+
+```{r run_de}
+de_per_drug = list(fold1=list(),
+                     fold2=list(),
+                     fold3=list(),
+                     fold4=list(),
+                     fold5=list())
+
+#select data to include in the folds
+fold_data = set_fold(seed = 1,
+                     pct = 0.8, #what percent of data to use in each fold
+                     count_data = cts, 
+                     samp_list = samples)
+
+#5-fold cross validation
+for(i in 1:5){ 
+  print(paste("------------------ FOLD", i, " ------------------"))
+  #run DE for each drug
+  for(d in 1:length(drugs)){
+    
+    print(paste0(round((d/length(drugs))*100, 3), "% of fold ", i, " - ", drugs[d]))
+    
+    de_per_drug[[i]][[d]] = de_ebseq(exprs = fold_data[[i]][["expr"]],
+                                dr = fold_data[[i]][["dr"]],
+                                drug_name = drugs[d],
+                                type="temporal")
+
+    names(de_per_drug[[i]])[d] = drugs[d]
+  }
+  
+    saveRDS(de_per_drug,
+          here("Data", "Sequencing",
+               paste0("5fcv_checkpoint_fold", i, ".rds")))
+
+}
+
+#oops, reset each fold every time the loop went into the next fold :3 code is fixed now
+# f1 = readRDS(here("Data", "Sequencing", paste0("5fcv_checkpoint_fold", 1, ".rds")))
+# f2 = readRDS(here("Data", "Sequencing", paste0("5fcv_checkpoint_fold", 2, ".rds")))
+# f3 = readRDS(here("Data", "Sequencing", paste0("5fcv_checkpoint_fold", 3, ".rds")))
+# f4 = readRDS(here("Data", "Sequencing", paste0("5fcv_checkpoint_fold", 4, ".rds")))
+# f5 = readRDS(here("Data", "Sequencing", paste0("5fcv_checkpoint_fold", 5, ".rds")))
+# 
+# de_per_drug = list(fold1 = f1[["fold1"]],
+#                    fold2 = f2[["fold2"]],
+#                    fold3 = f3[["fold3"]],
+#                    fold4 = f4[["fold4"]],
+#                    fold5 = f5[["fold5"]]
+#                    )
+# rm(f1, f2, f3, f4, f5)
+saveRDS(de_per_drug,
+          here("Data", "Sequencing", "5fcv_all.rds"))
+```
+
+
+## Extract intersection of folds
+
+```{r}
+de_per_drug = readRDS(here("Data", "Sequencing", "5fcv_all.rds"))
+int_sigs = list()
+for(d in 1:length(drugs)){
+  #upregulated genes
+  all_up = c(de_per_drug[[1]][[drugs[d]]]["up"]$up,
+             de_per_drug[[2]][[drugs[d]]]["up"]$up,
+             de_per_drug[[3]][[drugs[d]]]["up"]$up,
+             de_per_drug[[4]][[drugs[d]]]["up"]$up,
+             de_per_drug[[5]][[drugs[d]]]["up"]$up)
+  up_tbl = table(all_up)
+  if(is.null(names(up_tbl[up_tbl >= 3]))==TRUE | length(names(up_tbl[up_tbl >= 3])) == 0){
+    
+  } else {
+    up_keep = (names(up_tbl[up_tbl >= 3]))
+    int_sigs[[drugs[d]]]["up"]$up = up_keep
+  }
+  
+  
+  #downregulated genes
+  all_dn = c(de_per_drug[[1]][[drugs[d]]]["down"]$down,
+             de_per_drug[[2]][[drugs[d]]]["down"]$down,
+             de_per_drug[[3]][[drugs[d]]]["down"]$down,
+             de_per_drug[[4]][[drugs[d]]]["down"]$down,
+             de_per_drug[[5]][[drugs[d]]]["down"]$down)
+  dn_tbl = table(all_dn)
+  if(is.null(names(dn_tbl[dn_tbl >= 3])) == TRUE | length(names(dn_tbl[dn_tbl >= 3])) == 0){
+    # int_sigs[[drugs[d]]]["down"]$down = NA
+    
+  } else {
+    dn_keep = names(dn_tbl[dn_tbl >= 3])
+    int_sigs[[drugs[d]]]["down"]$down = dn_keep
+  }
+  
+  
+  #name the list item to correspond with the drug
+  names(int_sigs[drugs[d]]) = drugs[d]
+  
+  #clear these variables for the next iteration
+  rm(all_up, all_dn, up_tbl, dn_tbl)
+}
+
+int_sigs = Filter(Negate(is.null), int_sigs) #went from 47 to 35 sigs
+saveRDS(int_sigs,
+        here("Data", "Sequencing", "5fcv_intersection_sigs.rds"))
+
+int_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs.rds"))
+```
+
+## Misc Plots
+
+Look at distribution of sig length sizes
+
+```{r}
+sig_lengths = data.frame(sig=rep(NA, length(int_sigs)),
+                         all_reps_n = rep(NA, length(int_sigs)),
+                         exp_reps_n = rep(NA, length(int_sigs)))
+for(i in 1:length(int_sigs)){
+  sig_lengths$sig[i] = names(int_sigs)[i]
+  sig_lengths$all_reps_n[i] = length(int_sigs[[i]][[1]]) #just up sigs
+}
+
+(ggplot(sig_lengths, aes(x=(all_reps_n))) +
+  geom_histogram() +
+    theme(text=element_text(size=20), axis.text = element_text(size=20)) +
+    labs(title="Sig Length Histogram",
+         subtitle="Extracted from All Reps",
+         x="Sig Length (continuous scale)"))
+
+all_reps_n_plot = (ggplot(sig_lengths, aes(x=factor(all_reps_n, ordered=TRUE), #x axis is discrete
+                        fill=all_reps_n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=20), axis.text = element_text(size=20)) +
+   labs(title="Sig Length Bar Plot",
+        subtitle="Extracted from All Reps",
+        x="Sig Length (discrete scale)",
+         fill="# Genes"))
+```
+
+
+
+Subset of signatures where the max collateral response >= 1 log2FC on each end.
+
+```{r}
+thresholded_drug_list = c()
+for(d in 1:length(drugs)){
+  cur_drug = drugs[d]
+  
+  cur_data = samples %>%
+    filter(drug==cur_drug)
+  
+  if(max(cur_data$value)>=1 & min(cur_data$value)<=-1){
+    thresholded_drug_list[d]=cur_drug
+  } else {
+    thresholded_drug_list[d]=NA
+  }
+}
+thresholded_drug_list = as.character(na.omit(thresholded_drug_list))
+
+#look at the results
+thresholded_drug_list
+#6 drugs
+```
+
+Subset of signatures where the max collateral response >= 2 log2FC on one end AND there are enough samples on the opposite end to do DE.
+
+```{r}
+ncol(cts) #how many samples
+ncol(cts)*threshold #how many samples on each side of DE
+
+strong_res = c()
+strong_sens = c()
+for(d in 1:length(drugs)){
+  cur_drug = drugs[d]
+  
+  cur_data = samples %>%
+    filter(drug==cur_drug)
+  
+  max_res = max(cur_data$value)
+  max_sens = min(cur_data$value)
+  
+  #mark if there is some strong res AND enough sens samples to do DE
+  if(max_res >= 2 & nrow(cur_data %>% filter(value<0))>=round(ncol(cts)*threshold)){ 
+    strong_res[d] = cur_drug
+    strong_sens[d] = NA
+  } else if(max_sens <= -2 & nrow(cur_data %>% filter(value>0))>=round(ncol(cts)*threshold)){
+    strong_sens[d] = cur_drug
+    strong_res[d] = NA
+  } else {
+    strong_res[d] = NA
+    strong_sens[d] = NA
+  }
+}
+#rm what we no longer need
+rm(cur_drug, cur_data, max_res, max_sens)
+
+#remove NAs
+strong_res = as.character(na.omit(strong_res))
+strong_sens = as.character(na.omit(strong_sens))
+
+#no results with resistant samples, lets look at which drugs passed the sensitive filter
+strong_sens
+#9 drugs, 8 if we exclude cyclo (included in VDC-EC AND only has 1 gene in sig)
+strong_sens = strong_sens[which(strong_sens != "Cyclophosphamide")]
+#these are the signatures we'd expect to be the strongest
+
+#crossover with the last subset?
+intersect(thresholded_drug_list, strong_sens)
+#topo, lapatinib, irino
+
+#pfi-4 and cyclo tested against 1 conc, the rest were 2 conc
+```
+
+Set aside these sigs
+
+```{r}
+filt_sigs = int_sigs[strong_sens]
+filt_sig_df = do.call(rbind.data.frame, filt_sigs)
+filt_sig_df = filt_sig_df %>%
+  mutate(drug_rows = rownames(filt_sig_df),
+         drug = sub("\\..*$", "", drug_rows),
+         up_gene = up) %>%
+  select(drug, up_gene)
+
+length(unique(filt_sig_df$drug))
+
+openxlsx::write.xlsx(filt_sig_df,
+                     here("Data", "filtered_upreg_sigs.xlsx"))
+
+filt_sig_df = readxl::read_xlsx(here("Data", "filtered_upreg_sigs.xlsx"))
+
+filt_drugs = unique(filt_sig_df$drug)
+#Mycophenolate Mofetil, Lapatinib, Irinotecan, PFI-4, SN-38, Camptothecin, ML-210, Topotecan (Hydrochloride)
+```
+
+
+
+
+## Calculate Signature Scores
+
+```{r}
+#convert the quantile-normalized cts to z-scores
+cts2_mat = as.matrix(pivot_wider(cts2, #pivot back to a matrix
+                       id_cols = gene_symbol,
+                       names_from = sample_id,
+                       values_from = count))
+cts2_mat_rows = cts2_mat[,"gene_symbol"] #save the row an col names
+cts2_mat_cols = colnames(cts2_mat)
+cts2_mat = cts2_mat[,-1] #remove the genes as a column
+cts2_mat <- apply(cts2_mat, 2, as.numeric) #make the matrix numeric
+rownames(cts2_mat) <- cts2_mat_rows #put the row and col names back
+colnames(cts2_mat) <- cts2_mat_cols
+cts_norm = scale(cts2_mat, center=T) #convert to z-score
+
+#set annotation colors
+ann_colors = list(`Response Level` = c("Res" = "#bc4749", 
+                                       "Sens" = "#118ab2"))
+row_ann_cols = list(SigType = c("Up" = "#40916c",
+                                 "Down" = "#7d82b8"))
+full_ann_cols = c(ann_colors, row_ann_cols) 
+color_scale = colorRampPalette(colors=c("#005f73", "#0a9396", "#94d2bd",  "white",
+                                         "#e9d8a6", "#ee9b00", "#bb3e03", "#ae2012"),
+                                interpolate="linear")(100)
+
+for(d in 1:length(int_sigs)){
+  #subset sample metadata
+  plot_drug = names(int_sigs)[d]
+  plot_samp = samples %>%
+    filter(drug==plot_drug)
+  if(length(int_sigs[[plot_drug]]) == 2){
+    #subset the quantile normalized expr values
+    ##UP
+    if(length(int_sigs[[plot_drug]]$up)>1){
+        plot_exp1 = (as.data.frame(cts_norm[c(int_sigs[[plot_drug]]$up), c(plot_samp$id2)]))
+    } else if (length(int_sigs[[plot_drug]]$up)<=1){
+        plot_exp1 = as.data.frame(t(cts_norm[c(int_sigs[[plot_drug]]$up), c(plot_samp$id2)]))
+        rownames(plot_exp1) = int_sigs[[plot_drug]]$up
+    }
+    ##DOWN
+    if(length(int_sigs[[plot_drug]]$down)>1){
+        plot_exp2 = (as.data.frame(cts_norm[c(int_sigs[[plot_drug]]$down), c(plot_samp$id2)]))
+    } else if (length(int_sigs[[plot_drug]]$down)<=1){
+        plot_exp2 = as.data.frame(t(cts_norm[c(int_sigs[[plot_drug]]$down), c(plot_samp$id2)]))
+        rownames(plot_exp2) = int_sigs[[plot_drug]]$down
+    }
+    plot_exp = rbind(plot_exp1, plot_exp2)
+  
+    
+    #sample annotation df for the heatmap (res or sensitive)
+    col_ann = plot_samp %>% select(id2, level)
+    rownames(col_ann) = col_ann$id2
+    col_ann = col_ann %>% select(level)
+    colnames(col_ann) = "Response Level"
+    col_ann = col_ann %>%
+      mutate(`Response Level` = case_when(`Response Level`=="top" ~ "Res",
+                                          `Response Level`=="bot" ~ "Sens"))
+    #gene set annotation (up sig or down sig)
+    row_ann = data.frame(SigType = c(rep("Up", length(int_sigs[[plot_drug]]$up)),
+                         rep("Down", length(int_sigs[[plot_drug]]$down))))
+    rownames(row_ann) <- rownames(plot_exp)
+  
+   
+    #plot heatmap expression of sig genes
+    pheatmap(plot_exp,
+               gaps_row = length(int_sigs[[plot_drug]]$up),
+               color = color_scale,
+               annotation_colors = full_ann_cols,
+               annotation_col = col_ann,
+               annotation_row = row_ann,
+               cluster_cols=F, cluster_rows=F,
+               fontsize_row = 8,
+               fontsize_col = 10,
+               main=paste0("Expression Z-Score of ", plot_drug, " Sig Genes"),
+               filename=here("Figures", "Signatures", paste0(plot_drug, "_sig_norm_expr.png")),
+               width=7, height=8
+               )
+    
+    
+    ##SIG SCORES - UP ONLY
+    fmt_p <- function(p, alpha = 0.05, digits = 4, mark = "*") {
+      txt  <- formatC(p, digits = digits, format = "f")
+      flag <- ifelse(p <= alpha, mark, "")
+      paste0(txt, flag)
+    }
+    #calculate signature scores
+    scores = data.frame(apply(plot_exp1,2,median))
+    scores$id2 = rownames(scores)
+    colnames(scores) = c("sig_score", "id2")
+    sig_score = merge(plot_samp, scores, by="id2")
+    rm(scores)
+    sig_score = sig_score %>%
+      mutate(level = case_when(level == "top" ~ "Most Resistant",
+                               level == "bot" ~ "Most Sensitive"))
+  
+    #plot sig scores by responder level
+    p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                alternative="two.sided")
+  
+    ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+      geom_violin(alpha=0.7) +
+      geom_boxplot(width=0.2) +
+      scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+      scale_color_manual(values=c("#bc4749", "#118ab2")) +
+      theme(legend.position="none",
+            axis.text=element_text(size=15),
+            axis.title = element_text(size=20),
+            plot.title=element_text(size=20),
+            plot.subtitle=element_text(size=15)) +
+      labs(title=paste0(plot_drug, " Signature Scores (Up Only)"),
+           subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+           y="Signature Score",
+           x="Response Level")
+  
+    ggsave(here("Figures", "Signatures", paste0(plot_drug, "_up_sig_score.png")),
+           height=6, width=6)
+    
+    ##SIG SCORES - UP AND DOWN
+    scores = data.frame(up_score = apply(plot_exp1,2,median),
+                        dn_score = apply(plot_exp2,2,median)) %>%
+      mutate(score = up_score - dn_score) %>%
+      select(score)
+    scores$id2 = rownames(scores)
+    colnames(scores) = c("sig_score", "id2")
+    sig_score = merge(plot_samp, scores, by="id2")
+    rm(scores)
+    sig_score = sig_score %>%
+      mutate(level = case_when(level == "top" ~ "Most Resistant",
+                               level == "bot" ~ "Most Sensitive"))
+  
+    #plot sig scores by responder level
+    p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                alternative="two.sided")
+  
+    ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+      geom_violin(alpha=0.7) +
+      geom_boxplot(width=0.2) +
+      scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+      scale_color_manual(values=c("#bc4749", "#118ab2")) +
+      theme(legend.position="none",
+            axis.text=element_text(size=15),
+            axis.title = element_text(size=20),
+            plot.title=element_text(size=20),
+            plot.subtitle=element_text(size=15)) +
+      labs(title=paste0(plot_drug, " Signature Scores (Up & Down)"),
+           subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+           y="Signature Score",
+           x="Response Level")
+  
+    ggsave(here("Figures", "Signatures", paste0(plot_drug, "_updown_sig_score.png")),
+           height=6, width=6)
+    
+    
+  ## IF ONLY UPSIG EXISTS  
+  } else if (length(int_sigs[[plot_drug]])==1 & length(int_sigs[[plot_drug]]$up)>1){
+    #subset the quantile normalized expr values
+    ##UP
+    if(length(int_sigs[[plot_drug]]$up)>1){
+        plot_exp = (as.data.frame(cts_norm[c(int_sigs[[plot_drug]]$up), c(plot_samp$id2)]))
+    } else if (length(int_sigs[[plot_drug]]$up)<=1){
+        plot_exp = as.data.frame(t(cts_norm[c(int_sigs[[plot_drug]]$up), c(plot_samp$id2)]))
+        rownames(plot_exp) = int_sigs[[plot_drug]]$up
+    }
+    
+    #sample annotation df for the heatmap (res or sensitive)
+    col_ann = plot_samp %>% select(id2, level)
+    rownames(col_ann) = col_ann$id2
+    col_ann = col_ann %>% select(level)
+    colnames(col_ann) = "Response Level"
+    col_ann = col_ann %>%
+      mutate(`Response Level` = case_when(`Response Level`=="top" ~ "Res",
+                                          `Response Level`=="bot" ~ "Sens"))
+    #gene set annotation (up sig or down sig)
+    row_ann = data.frame(SigType = c(rep("Up", length(int_sigs[[plot_drug]]$up))))
+    rownames(row_ann) <- rownames(plot_exp)
+  
+   
+    #plot heatmap expression of sig genes
+    pheatmap(plot_exp,
+               gaps_row = length(int_sigs[[plot_drug]]$up),
+               color = color_scale,
+               annotation_colors = full_ann_cols,
+               annotation_col = col_ann,
+               annotation_row = row_ann,
+               cluster_cols=F, cluster_rows=F,
+               fontsize_row = 8,
+               fontsize_col = 10,
+               main=paste0("Expression Z-Score of ", plot_drug, " Sig Genes"),
+               filename=here("Figures", "Signatures", paste0(plot_drug, "_sig_norm_expr.png")),
+               width=7, height=8
+               )
+    
+    
+    ##SIG SCORES - UP ONLY
+    fmt_p <- function(p, alpha = 0.05, digits = 4, mark = "*") {
+      txt  <- formatC(p, digits = digits, format = "f")
+      flag <- ifelse(p <= alpha, mark, "")
+      paste0(txt, flag)
+    }
+    #calculate signature scores
+    scores = data.frame(apply(plot_exp,2,median))
+    scores$id2 = rownames(scores)
+    colnames(scores) = c("sig_score", "id2")
+    sig_score = merge(plot_samp, scores, by="id2")
+    rm(scores)
+    sig_score = sig_score %>%
+      mutate(level = case_when(level == "top" ~ "Most Resistant",
+                               level == "bot" ~ "Most Sensitive"))
+  
+    #plot sig scores by responder level
+    p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                alternative="two.sided")
+  
+    ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+      geom_violin(alpha=0.7) +
+      geom_boxplot(width=0.2) +
+      scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+      scale_color_manual(values=c("#bc4749", "#118ab2")) +
+      theme(legend.position="none",
+            axis.text=element_text(size=15),
+            axis.title = element_text(size=20),
+            plot.title=element_text(size=20),
+            plot.subtitle=element_text(size=15)) +
+      labs(title=paste0(plot_drug, " Signature Scores (Up Only)"),
+           subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+           y="Signature Score",
+           x="Response Level")
+  
+    ggsave(here("Figures", "Signatures", paste0(plot_drug, "_up_sig_score.png")),
+           height=6, width=6)
+  }
+}
+```
+
+
+# Extract Sigs Excluding Control Reps
+
+Repeat the analysis but excluding control replicates. If resistance to first-line therapy isn't being driven in these samples, drug responses to other agents aren't truly "collateral" by definition.
+
+```{r}
+#sample lists of top and bot response
+samples_e = readRDS(here("Data", "Collateral Screens",
+                       paste0("all_drugs_exp-reps-only_seq_list_", round(threshold, 3), ".rds"))) %>%
+  mutate(id = case_when(substr(id, start=1, stop=2)=="WT" ~ "WT_0",
+                        TRUE~id)) #make the WT tag match the ct matrix
+
+drugs = as.character(unique(samples_e$drug))
+
+cts2 = readRDS(here("Data", "Sequencing", "counts", "norm_counts.rds"))
+#omit the samples we didn't sequence
+sequenced_samples = gsub("\\.", "_",
+                         toupper(unique(cts2$sample_id)))
+samples_e = samples_e %>%
+  filter(id %in% sequenced_samples) %>%
+  mutate(id2 = tolower(gsub("_", "\\.", id)))
+```
+
+
+```{r run_de_exp_only}
+de_per_drug = list(fold1=list(),
+                     fold2=list(),
+                     fold3=list(),
+                     fold4=list(),
+                     fold5=list())
+
+#5-fold cross validation
+for(i in 1:5){ 
+  print(paste("------------------ FOLD", i, " ------------------"))
+  #select data to include in this fold
+  fold_data = set_fold(seed = i, 
+                       pct = 0.8, #what percent of data to use in each fold
+                       count_data = cts, 
+                       samp_list = samples_e)
+  
+  #run DE for each drug
+  for(d in 1:length(drugs)){
+    
+    print(paste0(round((d/length(drugs))*100, 3), "% of fold ", i, " - ", drugs[d]))
+    
+    de_per_drug[[i]][[d]] = de_ebseq(exprs = fold_data[["expr"]],
+                                dr = fold_data[["dr"]],
+                                drug_name = drugs[d],
+                                type="temporal")
+
+    names(de_per_drug[[i]])[d] = drugs[d]
+  }
+  
+    saveRDS(de_per_drug,
+          here("Data", "Sequencing",
+               paste0("5fcv_e_checkpoint_fold", i, ".rds")))
+}
+
+saveRDS(de_per_drug,
+          here("Data", "Sequencing", "5fcv_exp_only.rds"))
+```
+
+## Extract intersection of folds
+
+```{r}
+de_per_drug = readRDS(here("Data", "Sequencing", "5fcv_exp_only.rds"))
+int_sigs = list()
+for(d in 1:length(drugs)){
+  #upregulated genes
+  all_up = c(de_per_drug[[1]][[drugs[d]]]["up"]$up,
+             de_per_drug[[2]][[drugs[d]]]["up"]$up,
+             de_per_drug[[3]][[drugs[d]]]["up"]$up,
+             de_per_drug[[4]][[drugs[d]]]["up"]$up,
+             de_per_drug[[5]][[drugs[d]]]["up"]$up)
+  up_tbl = table(all_up)
+  if(is.null(names(up_tbl[up_tbl >= 3]))==TRUE | length(names(up_tbl[up_tbl >= 3])) == 0){
+    
+  } else {
+    up_keep = (names(up_tbl[up_tbl >= 3]))
+    int_sigs[[drugs[d]]]["up"]$up = up_keep
+  }
+  
+  
+  #downregulated genes
+  all_dn = c(de_per_drug[[1]][[drugs[d]]]["down"]$down,
+             de_per_drug[[2]][[drugs[d]]]["down"]$down,
+             de_per_drug[[3]][[drugs[d]]]["down"]$down,
+             de_per_drug[[4]][[drugs[d]]]["down"]$down,
+             de_per_drug[[5]][[drugs[d]]]["down"]$down)
+  dn_tbl = table(all_dn)
+  if(is.null(names(dn_tbl[dn_tbl >= 3])) == TRUE | length(names(dn_tbl[dn_tbl >= 3])) == 0){
+    # int_sigs[[drugs[d]]]["down"]$down = NA
+  } else {
+    dn_keep = (names(dn_tbl[dn_tbl >= 3]))
+    int_sigs[[drugs[d]]]["down"]$down = dn_keep
+  }
+  
+  
+  #name the list item to correspond with the drug
+  names(int_sigs[drugs[d]]) = drugs[d]
+  
+  #clear these variables for the next iteration
+  rm(all_up, all_dn, up_tbl, dn_tbl)
+}
+
+int_sigs = Filter(Negate(is.null), int_sigs) #went from 47 to 35 sigs
+
+saveRDS(int_sigs,
+        here("Data", "Sequencing", "5fcv_intersection_sigs_exp_only.rds"))
+```
+
+Look at distribution of sig length sizes
+
+```{r}
+int_sigs_e = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs_exp_only.rds"))
+
+sig_lengths_e = data.frame(sig=rep(NA, length(int_sigs_e)),
+                         all_reps_n = rep(NA, length(int_sigs_e)),
+                         exp_reps_n = rep(NA, length(int_sigs_e)))
+for(i in 1:length(int_sigs_e)){
+  sig_lengths_e$sig[i] = names(int_sigs_e)[i]
+  sig_lengths_e$exp_reps_n[i] = length(int_sigs_e[[i]][[1]])
+}
+
+(ggplot(sig_lengths_e, aes(x=(exp_reps_n))) +
+  geom_histogram() +
+    theme(text=element_text(size=20), axis.text = element_text(size=20)) +
+    labs(title="Sig Length Histogram",
+         subtitle="Extracted from Exp Reps",
+         x="Sig Length (continuous scale)"))
+
+exp_reps_n_plot = (ggplot(sig_lengths_e, aes(x=factor(exp_reps_n, ordered=TRUE), #x axis is discrete
+                        fill=exp_reps_n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Sig Length Bar Plot",
+        subtitle="Extracted from Exp Reps",
+        x="Sig Length (discrete scale)",
+        fill="# Genes"))
+
+all_reps_n_plot / exp_reps_n_plot
+ggsave(here("Figures", "Signatures", "sig_lengths.png"),
+       width=12, height=11)
+```
+
+
+
+
+Subset of signatures where the max collateral response >= 1 log2FC on each end.
+
+```{r}
+thresholded_drug_list = c()
+for(d in 1:length(drugs)){
+  cur_drug = drugs[d]
+  
+  cur_data = samples_e %>%
+    filter(drug==cur_drug)
+  
+  if(max(cur_data$value)>=1 & min(cur_data$value)<=-1){
+    thresholded_drug_list[d]=cur_drug
+  } else {
+    thresholded_drug_list[d]=NA
+  }
+}
+thresholded_drug_list = as.character(na.omit(thresholded_drug_list))
+
+#look at the results
+thresholded_drug_list
+#just irinotecan
+rm(cur_drug, cur_data, thresholded_drug_list)
+```
+
+Subset of signatures where the max collateral response >= 2 log2FC on one end AND there are enough samples on the opposite end to do DE.
+
+```{r}
+ncol(cts) #how many samples
+ncol(cts)*threshold #how many samples on each side of DE
+
+strong_res = c()
+strong_sens = c()
+for(d in 1:length(drugs)){
+  cur_drug = drugs[d]
+  
+  cur_data = samples_e %>%
+    filter(drug==cur_drug)
+  
+  max_res = max(cur_data$value)
+  max_sens = min(cur_data$value)
+  
+  #mark if there is some strong res AND enough sens samples to do DE
+  if(max_res >= 2 & nrow(cur_data %>% filter(value<0))>=round(ncol(cts)*threshold)){ 
+    strong_res[d] = cur_drug
+    strong_sens[d] = NA
+  } else if(max_sens <= -2 & nrow(cur_data %>% filter(value>0))>=round(ncol(cts)*threshold)){
+    strong_sens[d] = cur_drug
+    strong_res[d] = NA
+  } else {
+    strong_res[d] = NA
+    strong_sens[d] = NA
+  }
+}
+#rm what we no longer need
+rm(cur_drug, cur_data, max_res, max_sens)
+
+#remove NAs
+strong_res = as.character(na.omit(strong_res))
+strong_sens = as.character(na.omit(strong_sens))
+
+#no results with resistant samples, or sensitive samples
+```
+
+
+
+
+## Calculate Signature Scores
+
+```{r}
+#same annotation colors as before
+for(d in 1:length(int_sigs_e)){
+  #subset sample metadata
+  plot_drug = names(int_sigs_e)[d]
+  plot_samp = samples_e %>%
+    filter(drug==plot_drug)
+  if(length(int_sigs_e[[plot_drug]]) == 2){
+    #subset the quantile normalized expr values
+    ##UP
+    if(length(int_sigs_e[[plot_drug]]$up)>1){
+        plot_exp1 = (as.data.frame(cts_norm[c(int_sigs_e[[plot_drug]]$up), c(plot_samp$id2)]))
+    } else if (length(int_sigs_e[[plot_drug]]$up)<=1){
+        plot_exp1 = as.data.frame(t(cts_norm[c(int_sigs_e[[plot_drug]]$up), c(plot_samp$id2)]))
+        rownames(plot_exp1) = int_sigs_e[[plot_drug]]$up
+    }
+    ##DOWN
+    if(length(int_sigs_e[[plot_drug]]$down)>1){
+        plot_exp2 = (as.data.frame(cts_norm[c(int_sigs_e[[plot_drug]]$down), c(plot_samp$id2)]))
+    } else if (length(int_sigs_e[[plot_drug]]$down)<=1){
+        plot_exp2 = as.data.frame(t(cts_norm[c(int_sigs_e[[plot_drug]]$down), c(plot_samp$id2)]))
+        rownames(plot_exp2) = int_sigs_e[[plot_drug]]$down
+    }
+    plot_exp = rbind(plot_exp1, plot_exp2)
+  
+    
+    #sample annotation df for the heatmap (res or sensitive)
+    col_ann = plot_samp %>% select(id2, level)
+    rownames(col_ann) = col_ann$id2
+    col_ann = col_ann %>% select(level)
+    colnames(col_ann) = "Response Level"
+    col_ann = col_ann %>%
+      mutate(`Response Level` = case_when(`Response Level`=="top" ~ "Res",
+                                          `Response Level`=="bot" ~ "Sens"))
+    #gene set annotation (up sig or down sig)
+    row_ann = data.frame(SigType = c(rep("Up", length(int_sigs_e[[plot_drug]]$up)),
+                         rep("Down", length(int_sigs_e[[plot_drug]]$down))))
+    rownames(row_ann) <- rownames(plot_exp)
+  
+   
+    #plot heatmap expression of sig genes
+    pheatmap(plot_exp,
+               gaps_row = length(int_sigs_e[[plot_drug]]$up),
+               color = color_scale,
+               annotation_colors = full_ann_cols,
+               annotation_col = col_ann,
+               annotation_row = row_ann,
+               cluster_cols=F, cluster_rows=F,
+               fontsize_row = 8,
+               fontsize_col = 10,
+               main=paste0("Expression Z-Score of ", plot_drug, " Sig Genes"),
+               filename=here("Figures", "Signatures", "Exp Only", paste0(plot_drug, "_sig_norm_expr.png")),
+               width=8, height=9
+               )
+    
+    
+    ##SIG SCORES - UP ONLY
+    fmt_p <- function(p, alpha = 0.05, digits = 4, mark = "*") {
+      txt  <- formatC(p, digits = digits, format = "f")
+      flag <- ifelse(p <= alpha, mark, "")
+      paste0(txt, flag)
+    }
+    #calculate signature scores
+    scores = data.frame(apply(plot_exp1,2,median))
+    scores$id2 = rownames(scores)
+    colnames(scores) = c("sig_score", "id2")
+    sig_score = merge(plot_samp, scores, by="id2")
+    rm(scores)
+    sig_score = sig_score %>%
+      mutate(level = case_when(level == "top" ~ "Most Resistant",
+                               level == "bot" ~ "Most Sensitive"))
+  
+    #plot sig scores by responder level
+    p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                alternative="two.sided")
+  
+    ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+      geom_violin(alpha=0.7) +
+      geom_boxplot(width=0.2) +
+      scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+      scale_color_manual(values=c("#bc4749", "#118ab2")) +
+      theme(legend.position="none",
+            axis.text=element_text(size=15),
+            axis.title = element_text(size=20),
+            plot.title=element_text(size=20),
+            plot.subtitle=element_text(size=15)) +
+      labs(title=paste0(plot_drug, " Signature Scores (Up Only)"),
+           subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+           y="Signature Score",
+           x="Response Level")
+  
+    ggsave(here("Figures", "Signatures", "Exp Only", paste0(plot_drug, "_up_sig_score.png")),
+           height=8, width=8)
+    
+    ##SIG SCORES - UP AND DOWN
+    scores = data.frame(up_score = apply(plot_exp1,2,median),
+                        dn_score = apply(plot_exp2,2,median)) %>%
+      mutate(score = up_score - dn_score) %>%
+      select(score)
+    scores$id2 = rownames(scores)
+    colnames(scores) = c("sig_score", "id2")
+    sig_score = merge(plot_samp, scores, by="id2")
+    rm(scores)
+    sig_score = sig_score %>%
+      mutate(level = case_when(level == "top" ~ "Most Resistant",
+                               level == "bot" ~ "Most Sensitive"))
+  
+    #plot sig scores by responder level
+    p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                alternative="two.sided")
+  
+    ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+      geom_violin(alpha=0.7) +
+      geom_boxplot(width=0.2) +
+      scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+      scale_color_manual(values=c("#bc4749", "#118ab2")) +
+      theme(legend.position="none",
+            axis.text=element_text(size=15),
+            axis.title = element_text(size=20),
+            plot.title=element_text(size=20),
+            plot.subtitle=element_text(size=15)) +
+      labs(title=paste0(plot_drug, " Signature Scores (Up & Down)"),
+           subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+           y="Signature Score",
+           x="Response Level")
+  
+    ggsave(here("Figures", "Signatures", "Exp Only", paste0(plot_drug, "_updown_sig_score.png")),
+           height=8, width=8)
+    
+    
+  ## IF ONLY UPSIG EXISTS  
+  } else if (length(int_sigs_e[[plot_drug]])==1 & length(int_sigs_e[[plot_drug]]$up)>1){
+    #subset the quantile normalized expr values
+    ##UP
+    if(length(int_sigs_e[[plot_drug]]$up)>1){
+        plot_exp = (as.data.frame(cts_norm[c(int_sigs_e[[plot_drug]]$up), c(plot_samp$id2)]))
+    } else if (length(int_sigs_e[[plot_drug]]$up)<=1){
+        plot_exp = as.data.frame(t(cts_norm[c(int_sigs_e[[plot_drug]]$up), c(plot_samp$id2)]))
+        rownames(plot_exp) = int_sigs_e[[plot_drug]]$up
+    }
+    
+    #sample annotation df for the heatmap (res or sensitive)
+    col_ann = plot_samp %>% select(id2, level)
+    rownames(col_ann) = col_ann$id2
+    col_ann = col_ann %>% select(level)
+    colnames(col_ann) = "Response Level"
+    col_ann = col_ann %>%
+      mutate(`Response Level` = case_when(`Response Level`=="top" ~ "Res",
+                                          `Response Level`=="bot" ~ "Sens"))
+    #gene set annotation (up sig or down sig)
+    row_ann = data.frame(SigType = c(rep("Up", length(int_sigs_e[[plot_drug]]$up))))
+    rownames(row_ann) <- rownames(plot_exp)
+  
+   
+    #plot heatmap expression of sig genes
+    pheatmap(plot_exp,
+               gaps_row = length(int_sigs_e[[plot_drug]]$up),
+               color = color_scale,
+               annotation_colors = full_ann_cols,
+               annotation_col = col_ann,
+               annotation_row = row_ann,
+               cluster_cols=F, cluster_rows=F,
+               fontsize_row = 8,
+               fontsize_col = 10,
+               main=paste0("Expression Z-Score of ", plot_drug, " Sig Genes"),
+               filename=here("Figures", "Signatures", "Exp Only", paste0(plot_drug, "_sig_norm_expr.png")),
+               width=8, height=9
+               )
+    
+    
+    ##SIG SCORES - UP ONLY
+    fmt_p <- function(p, alpha = 0.05, digits = 4, mark = "*") {
+      txt  <- formatC(p, digits = digits, format = "f")
+      flag <- ifelse(p <= alpha, mark, "")
+      paste0(txt, flag)
+    }
+    #calculate signature scores
+    scores = data.frame(apply(plot_exp,2,median))
+    scores$id2 = rownames(scores)
+    colnames(scores) = c("sig_score", "id2")
+    sig_score = merge(plot_samp, scores, by="id2")
+    rm(scores)
+    sig_score = sig_score %>%
+      mutate(level = case_when(level == "top" ~ "Most Resistant",
+                               level == "bot" ~ "Most Sensitive"))
+  
+    #plot sig scores by responder level
+    p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                alternative="two.sided")
+  
+    ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+      geom_violin(alpha=0.7) +
+      geom_boxplot(width=0.2) +
+      scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+      scale_color_manual(values=c("#bc4749", "#118ab2")) +
+      theme(legend.position="none",
+            axis.text=element_text(size=15),
+            axis.title = element_text(size=20),
+            plot.title=element_text(size=20),
+            plot.subtitle=element_text(size=15)) +
+      labs(title=paste0(plot_drug, " Signature Scores (Up Only)"),
+           subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+           y="Signature Score",
+           x="Response Level")
+  
+    ggsave(here("Figures", "Signatures", "Exp Only", paste0(plot_drug, "_up_sig_score.png")),
+           height=8, width=8)
+  }
+}
+```
+
+
+# Compare Exp Only Sigs vs All Sample Sigs
+
+```{r}
+int_sigs_e = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs_exp_only.rds"))
+int_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs.rds"))
+
+ex_all_inter = list()
+for(d in 1:length(drugs)){
+  #upregulated genes
+  all_up = c(int_sigs_e[[drugs[d]]]["up"]$up,
+             int_sigs[[drugs[d]]]["up"]$up)
+  up_tbl = table(all_up)
+  if(is.null(names(up_tbl[up_tbl >= 3]))==TRUE | length(names(up_tbl[up_tbl >= 3])) == 0){
+    
+  } else {
+    ex_all_inter[[drugs[d]]]["up"]$up = c(names(up_tbl[up_tbl >= 3]))
+  }
+  
+  
+  #downregulated genes
+  all_dn = c(int_sigs_e[[drugs[d]]]["down"]$down,
+             int_sigs[[drugs[d]]]["down"]$down)
+  dn_tbl = table(all_dn)
+  if(is.null(names(dn_tbl[dn_tbl >= 3])) == TRUE | length(names(dn_tbl[dn_tbl >= 3])) == 0){
+    # ex_all_inter[[drugs[d]]]["down"]$down = NA
+    
+  } else {
+    ex_all_inter[[drugs[d]]]["down"]$down = names(dn_tbl[dn_tbl >= 3])
+  }
+  
+  
+  #name the list item to correspond with the drug
+  names(ex_all_inter[drugs[d]]) = drugs[d]
+  
+  #clear these variables for the next iteration
+  rm(all_up, all_dn, up_tbl, dn_tbl)
+}
+
+ex_all_inter = Filter(Negate(is.null), ex_all_inter)
+#no intersection between the two
+```

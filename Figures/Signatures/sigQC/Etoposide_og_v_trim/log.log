@@ -1,0 +1,50 @@
+LOG FILE CREATED: 2025-05-23 15:59:26.811864
+Error occurred in eval_var_loc: Error in plot.new(): figure margins too large
+
+Error occurred in eval_expr_loc: Error in plot.new(): figure margins too large
+
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Error occurred in eval_stan_loc: Error in plot.new(): figure margins too large
+
+Error when creating expression heatmaps for expr_norm Original: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in graphics::plot.new(): figure margins too large
+
+Error occurred in make_radar_chart_loc: Error in graphics::plot.new(): figure margins too large
+
+2025-05-23 16:00:43.623473 Computing the Negative Control...DONE
+DONE
+2025-05-23 16:05:10.797718 Computing the Negative Control...DONE
+DONE
+2025-05-23 16:09:34.343975 Computing the Negative Control...DONE
+DONE
+2025-05-23 16:17:06.980877 Computing the Negative Control...DONE
+DONE
+LOG FILE CREATED: 2025-05-23 16:22:56.509733
+Error occurred in eval_var_loc: Error in plot.new(): figure margins too large
+
+Error occurred in eval_expr_loc: Error in plot.new(): figure margins too large
+
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Error occurred in eval_stan_loc: Error in plot.new(): figure margins too large
+
+Error when creating expression heatmaps for expr_norm Original: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in graphics::plot.new(): figure margins too large
+
+Error occurred in make_radar_chart_loc: Error in graphics::plot.new(): figure margins too large
+
+2025-05-23 16:23:54.69293 Computing the Negative Control...DONE
+DONE
+2025-05-23 16:28:31.50899 Computing the Negative Control...DONE
+DONE
+2025-05-23 16:33:08.89617 Computing the Negative Control...DONE
+DONE
+2025-05-23 16:37:51.363333 Computing the Negative Control...DONE
+DONE

@@ -1,0 +1,955 @@
+---
+title: "Collateral Response Over Time"
+author: "Kristi Lin-Rahardja"
+date: "2024-03-25"
+output: html_document
+---
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen=999)
+```
+
+## Load Packages
+
+```{r}
+library(here)
+library(patchwork)
+library(see) #for half-violins
+library(tidyverse)
+```
+
+## Load Data
+
+```{r}
+data = rbind(
+  readRDS(here("Data", "Collateral Screens", "wt_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc1_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec1_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc2_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec2_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc3_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec3_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc4_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec4_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc5_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec5_cs_processed.rds"))
+)
+```
+
+# Prep
+
+```{r}
+drugs = as.character(unique(data$drug))
+```
+
+```{r}
+data = data %>%
+  mutate(id = paste0(cycle, "_", ev_rep))
+
+#censor EC1 r1-7 and VDC2 r8-10 -- wrong media royally screwed up those plates
+#also vdc5 r2,3,6,7 and ec5 r1,3,4 -- contaminated plates
+omit_cycle = c("EC1_1", "EC1_2", "EC1_3", "EC1_4", "EC1_5",
+               "EC1_6", "EC1_7", "VDC2_8", "VDC2_9", "VDC2_10",
+               "VDC5_2", "VDC5_3", "VDC5_6", "VDC5_7",
+               "EC5_1", "EC5_3", "EC5_4")
+
+data[which(data$id %in% omit_cycle), "value_norm"] = NA
+```
+
+# "Dose Response" "Curves"
+
+Make a single plot for each drug over experimental time.
+
+```{r plot_by_drug}
+plots = list()
+mult_conc = c()
+single_conc = c()
+for(i in 1:length(drugs)){
+  subset = data %>% 
+    filter(drug==drugs[i]) %>%
+    mutate(ev_rep = factor(ev_rep, ordered=TRUE,
+                           levels=seq(1:10)),
+           cycle = factor(cycle, ordered=TRUE,
+                          levels=c("WT", "VDC1", "EC1",
+                                   "VDC2", "EC2",
+                                   "VDC3", "EC3",
+                                   "VDC4", "EC4",
+                                   "VDC5", "EC5")))
+  
+  
+  if(length(unique(subset$dose_conc)) >= 2){ #if there is data for multiple doses, plot dose vs surv
+    mult_conc = c(mult_conc, drugs[i]) #store which drugs have mult doses
+    plots[[i]] = ggplot(subset, aes(x=dose_conc, y=value_norm, col=cycle)) +
+      geom_point(alpha=0.6, size=3) +
+      stat_summary(fun="mean", geom="line", size=1, alpha=0.7) +
+      scale_color_manual(values=c("#ffe6a7","#eeef20", "#aacc00", "#99d98c", "#76c893", "#52b69a", 
+                                  "#34a0a4", "#168aad", "#1a759f", "#1e6091", "#184e77")) +
+      labs(title=paste0(drugs[i], " Dose Response Over Evolutionary Time"),
+           color="Drug Cycle",
+           x="Dose (uM)",
+           y="Survival") +
+      facet_wrap(~ev_rep)
+     
+     # ggsave(here("Figures", "Collateral Response", "DRC",
+     #             paste0(drugs[i], "_dose_resp.png")),
+     #        width=7, height=6)
+     
+  } else { #if theres only one conc, plot cycle vs resp
+    # single_conc = c(single_conc, drugs[i]) #store which drugs have just one dose
+    plots[[i]] = ggplot(subset, aes(x=cycle, y=value_norm, col=cycle, fill=cycle)) +
+      geom_violin() +
+      geom_boxplot(alpha=0.6, width=0.02) +
+      scale_fill_manual(values=c("#ffe6a7", "#eeef20", "#aacc00", "#99d98c", "#76c893", "#52b69a", 
+                                  "#34a0a4", "#168aad", "#1a759f", "#1e6091", "#184e77")) +
+      scale_color_manual(values=c("#fcbf49", "#a2a20b", "#6e8500", "#2e6722", "#2a6a40", "#2c6857", 
+                                  "#1b5355", "#0c485a", "#0e3d53", "#10324c", "#0a1f2f")) +
+      labs(title=paste0(drugs[i], " Dose Response Over Evolutionary Time"),
+           x="Drug Cycle",
+           y="Survival") +
+      theme(legend.position = "none",
+            axis.text.x=element_text(angle=45, hjust=1, vjust=1)) +
+      facet_wrap(~ev_rep)
+    
+    # ggsave(here("Figures", "Collateral Response", "DRC",
+    #              paste0(drugs[i], "_dose_resp.png")),
+    #         width=8, height=7)
+  }
+  # names(plots)[i] = drugs[i]
+}
+
+rm(subset,i)
+```
+
+
+
+# Calculate AUC
+
+```{r}
+tp = unique(data$cycle)
+auc = unique(data %>% 
+               select(-tech_rep, -value_norm, -dose_conc)) %>%
+  filter(drug %in% mult_conc) #keep only drugs that are measured w 2 doses
+
+for(i in 1:length(mult_conc)){
+  for(j in 1:length(tp)){
+    for(k in 1:10){
+      # print(paste(mult_conc[i], "_", tp[j], "_", k)) #<- for troubleshooting
+      
+      #isolate the id to check if the data should be omitted or not
+      id = as.character(unique(data %>% 
+        filter(drug==mult_conc[i] & cycle==tp[j] & ev_rep==k) %>%
+        select(id)))
+      
+      if((id %in% omit_cycle) == FALSE){
+        #subset data by drug, time point, and ER
+        subset = aggregate(value_norm ~ dose_conc, #average tech reps per dose
+                         (data %>% filter(drug==mult_conc[i] & cycle==tp[j] & ev_rep==k)),
+                         mean)
+      
+       #calculate AUC by finding the area of a rectangle + triangle
+        auc_current = (min(subset$value_norm)*abs(subset$dose_conc[2]-subset$dose_conc[1])+ #h*b
+                 0.5*abs(subset$dose_conc[2]-subset$dose_conc[1])*
+                 abs(subset$value_norm[1]-subset$value_norm[2])) #1/2*b*h
+      
+       auc[which(auc$cycle==tp[j] &
+                    auc$ev_rep==k &
+                    auc$drug==mult_conc[i]), "auc"] = auc_current
+      } else { #if this is one of the time points we're omitting, leave it as NA
+        auc[which(auc$cycle==tp[j] &
+                    auc$ev_rep==k &
+                    auc$drug==mult_conc[i]), "auc"] = NA
+      }
+    }
+  }
+}
+```
+
+```{r}
+saveRDS(auc, here("Data", "Collateral Screens", "cs_auc.rds"))
+auc=readRDS(here("Data", "Collateral Screens", "cs_auc.rds"))
+
+#these values are actually omitted, i manually replaced with 0 so the code would run
+#taking the values back out now
+data[which(data$cycle=="EC5" & data$ev_rep==9 & 
+             data$drug=="Cyclophosphamide"), "value_norm"] = NA
+data[which(data$cycle=="EC5" & data$ev_rep==9 & 
+             data$drug=="Na Thiosulfate"), "value_norm"] = NA
+auc[which(auc$cycle=="EC5" & auc$ev_rep==9 & 
+             auc$drug=="Cyclophosphamide"), "auc"] = NA
+auc[which(auc$cycle=="EC5" & auc$ev_rep==9 & 
+             auc$drug=="Na Thiosulfate"), "auc"] = NA
+```
+
+```{r}
+#separate the data that we didnt calc an AUC for
+non_auc = data[!(data$drug %in% mult_conc),]
+
+#should be true
+length(unique(data$drug)) == (length(unique(auc$drug)) + length(unique(non_auc$drug)))
+
+saveRDS(non_auc, here("Data", "Collateral Screens", "non-auc_data.rds"))
+non_auc = readRDS(here("Data", "Collateral Screens", "non-auc_data.rds"))
+```
+
+```{r}
+#average technical replicates for non-auc data
+non_auc_av = aggregate(value_norm~cycle+ev_rep+drug+dose_conc+id, non_auc, mean)
+```
+
+
+
+# Heatmap
+
+## Process Data
+Because the heatmap will show data for all the drugs and all the samples, we won't be using the AUC I just calculated because not all the values will be AUC and it doesn't make sense to plot different units next to each other as if they're the same. Instead (just for the heatmap, not the waterfalls), I'll plot experimental - WT survival for the drugs that were tested at 1 dose, and for the drugs tested at 2 doses, I'll average the survival between dose 1 and 2.
+
+```{r prep_heatmap}
+#average the technical replicates
+data$id = paste0(data$cycle, "_", 
+                 data$ev_rep, "_",
+                 data$drug, "_",
+                 data$dose)
+
+#add IDs
+data_av = full_join(
+  unique(data %>% select(-tech_rep, -value_norm)),
+  aggregate(value_norm ~ id, data, mean),
+  by="id") %>% 
+  mutate(id = paste0(cycle, "_", ev_rep, "_", drug))
+
+data_av = full_join(
+  unique(data_av %>% select(-value_norm, -dose_conc)),
+  aggregate(value_norm ~ id, data_av, mean),
+  by="id") %>%
+  mutate(id = paste0(cycle, "_", ev_rep))
+
+#calculate delta (time pt-WT) and log2FC (log2(time point / WT))
+data_av$delta = NA #calculate change from the WT
+drugs = unique(data_av$drug)
+cycles = unique(data_av$cycle)
+for(i in 1:10){ #go through each evol rep
+  for(j in 1:length(drugs)){ #go through each drug
+    subset2 = data_av %>% 
+      filter(drug==drugs[j], ev_rep==i) 
+    subset2 = subset2 %>%
+      mutate(delta = value_norm - subset2$value_norm[which(subset2$cycle=="WT")],
+             fc = log((value_norm / subset2$value_norm[which(subset2$cycle=="WT")]), base=2) ) %>%
+      select(-value_norm)
+    
+    for(k in 1:length(cycles)){ #go through each cycle
+      data_av[which(data_av$cycle==cycles[k] &
+                      data_av$drug==drugs[j] &
+                      data_av$ev_rep==i), "delta"] = subset2[which(subset2$cycle==cycles[k]), "delta"]
+      data_av[which(data_av$cycle==cycles[k] &
+                      data_av$drug==drugs[j] &
+                      data_av$ev_rep==i), "fc"] = subset2[which(subset2$cycle==cycles[k]), "fc"]
+    }
+    
+  }
+}
+
+saveRDS(data_av, here("Data","Collateral Screens","av_trip.rds"))
+data_av = readRDS(here("Data","Collateral Screens","av_trip.rds"))
+
+#reformat to wide for pheatmap
+data_ht_delta = pivot_wider(data_av,
+                      id_cols=id,
+                      names_from=drug,
+                      values_from=delta) %>%
+  filter(id != "WT_1" & id != "WT_2" & id != "WT_3" & id != "WT_4" & id != "WT_5" &
+         id != "WT_6" & id != "WT_7" & id != "WT_8" & id != "WT_9" & id != "WT_10")
+data_ht_fc = pivot_wider(data_av,
+                      id_cols=id,
+                      names_from=drug,
+                      values_from=fc) %>%
+  filter(id != "WT_1" & id != "WT_2" & id != "WT_3" & id != "WT_4" & id != "WT_5" &
+         id != "WT_6" & id != "WT_7" & id != "WT_8" & id != "WT_9" & id != "WT_10")
+  
+#set rownames to be the sample (cycle, then ev rep)
+target = c("VDC1_1", "EC1_1", "VDC2_1", "EC2_1", "VDC3_1", "EC3_1", "VDC4_1", "EC4_1", "VDC5_1", "EC5_1",
+           "VDC1_2", "EC1_2", "VDC2_2", "EC2_2", "VDC3_2", "EC3_2", "VDC4_2", "EC4_2", "VDC5_2", "EC5_2",
+           "VDC1_3", "EC1_3", "VDC2_3", "EC2_3", "VDC3_3", "EC3_3", "VDC4_3", "EC4_3", "VDC5_3", "EC5_3",
+           "VDC1_4", "EC1_4", "VDC2_4", "EC2_4", "VDC3_4", "EC3_4", "VDC4_4", "EC4_4", "VDC5_4", "EC5_4",
+           "VDC1_5", "EC1_5", "VDC2_5", "EC2_5", "VDC3_5", "EC3_5", "VDC4_5", "EC4_5", "VDC5_5", "EC5_5",
+           "VDC1_6", "EC1_6", "VDC2_6", "EC2_6", "VDC3_6", "EC3_6", "VDC4_6", "EC4_6", "VDC5_6", "EC5_6",
+           "VDC1_7", "EC1_7", "VDC2_7", "EC2_7", "VDC3_7", "EC3_7", "VDC4_7", "EC4_7", "VDC5_7", "EC5_7",
+           "VDC1_8", "EC1_8", "VDC2_8", "EC2_8", "VDC3_8", "EC3_8", "VDC4_8", "EC4_8", "VDC5_8", "EC5_8",
+           "VDC1_9", "EC1_9", "VDC2_9", "EC2_9", "VDC3_9", "EC3_9", "VDC4_9", "EC4_9", "VDC5_9", "EC5_9",
+           "VDC1_10", "EC1_10", "VDC2_10", "EC2_10", "VDC3_10", "EC3_10", "VDC4_10", "EC4_10", "VDC5_10", "EC5_10")
+
+#set column order to group drugs by mech/category
+paths = readxl::read_xlsx(here("Info", "drug list.xlsx")) %>%
+  filter(drug != "DMSO" & drug != "STS" & drug != "Sodium thiosulfate")
+paths[which(paths$drug=="Sodium thiosulfate"), "drug"] = "Na Thiosulfate"
+col_order = paths$drug
+
+data_ht_delta = data_ht_delta %>%
+  select(id, all_of(col_order))
+data_ht_fc = data_ht_fc %>%
+  select(id, all_of(col_order))
+
+
+#format for pheatmap
+data_ht_delta = data_ht_delta %>% 
+  slice(order(factor(id, levels = target)))
+rows = data_ht_delta$id
+data_ht_delta = data_ht_delta %>% select(-id)
+rownames(data_ht_delta) = rows
+
+data_ht_fc = data_ht_fc %>% 
+  slice(order(factor(id, levels = target)))
+rows = data_ht_fc$id
+data_ht_fc = data_ht_fc %>% select(-id)
+rownames(data_ht_fc) = rows
+```
+
+
+```{r}
+data_av = data_av %>% filter(drug != "DMSO" & drug != "STS" & drug != "Na Thiosulfate")
+
+ggplot(data_av, aes(x=id, y=delta)) +
+  geom_point()
+ggplot(data_av, aes(x=id, y=fc)) +
+  geom_point()
+```
+
+## Plot Heatmap
+
+```{r}
+pal = colorRampPalette(c("#3b28cc", "#2667ff", "#72ddf7",
+                         "white",
+                         "#ffa5ab", "#d10000", "#941b0c"))(35)
+data_av_nowt = data_av %>% filter(cycle != "WT" & drug != "STS" & drug != "Na Thiosulfate")
+breaks_delta = c(seq(min(data_av_nowt$delta, na.rm=T), 0, length.out=ceiling(35/2) + 1),
+           seq(max(data_av_nowt$delta, na.rm=T)/35, max(data_av_nowt$delta, na.rm=T), length.out=floor(25/2)))
+breaks_fc = c(seq(min(data_av_nowt$fc, na.rm=T), 0, length.out=ceiling(35/2) + 1),
+           seq(max(data_av_nowt$fc, na.rm=T)/35, max(data_av_nowt$fc, na.rm=T), length.out=floor(25/2)))
+
+ht_height = 14
+
+
+#delta (time point - wt)
+pheatmap::pheatmap(data_ht_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change from WT (Delta)",
+                   main="Collateral Drug Screen",
+                   angle_col = 315,
+                   color = pal, breaks=breaks_delta,
+                   na_col="#6c584c")
+pheatmap::pheatmap(data_ht_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change from WT (Delta)",
+                   main="Collateral Drug Screen",
+                   angle_col = 315,
+                   color = pal, breaks=breaks_delta,
+                   na_col="#6c584c",
+                   filename = here("Figures", "Collateral Response",
+                                   "cs_heatmap_delta.png"),
+                   width=12, height=ht_height)
+
+
+#fold change (time point/wt)
+pheatmap::pheatmap(data_ht_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Log2 Fold-Change from WT",
+                   main="Collateral Drug Screen",
+                   angle_col = 315,
+                   color = pal, breaks=breaks_fc,
+                   na_col="#6c584c")
+pheatmap::pheatmap(data_ht_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Log2 Fold-Change from WT",
+                   main="Collateral Drug Screen",
+                   angle_col = 315,
+                   color = pal, breaks=breaks_fc,
+                   na_col="#6c584c",
+                   filename = here("Figures", "Collateral Response",
+                                   "cs_heatmap_log2fc.png"),
+                   width=12, height=ht_height)
+```
+
+```{r}
+#format for pheatmap
+ht_compare_to_pilot = data_ht_fc %>%
+  select(Cyclophosphamide, `Doxorubicin (hydrochloride)`, Etoposide, `Na Thiosulfate`, Olaparib,
+         Pazopanib, Vorinostat, `SN-38`, SP2509, Temozolomide, `Vincristine (sulfate)`)
+rownames(ht_compare_to_pilot) = rows
+
+
+pilt_cs_drugs = c("Cyclophosphamide", "Doxorubicin (hydrochloride)", "Etoposide", "Na Thiosulfate", "Olaparib",
+         "Pazopanib", "Vorinostat", "SN-38", "SP2509", "Temozolomide", "Vincristine (sulfate)")
+
+data_av_comp = data_av %>%
+  filter(drug %in% pilt_cs_drugs)
+breaks_fc2 = c(seq(min(data_av_comp$fc, na.rm=T), 0, length.out=ceiling(35/2) + 1),
+           seq(max(data_av_comp$fc, na.rm=T)/35, max(data_av_comp$fc, na.rm=T), length.out=floor(25/2)))
+
+pheatmap::pheatmap(ht_compare_to_pilot,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Log2 Fold-Change from WT",
+                   main="Collateral Drug Screen",
+                   angle_col = 315,
+                   cellwidth = 30,
+                   cell_height=20,
+                   color = pal, breaks=breaks_fc2,
+                   na_col="black")
+pheatmap::pheatmap(ht_compare_to_pilot,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Log2 Fold-Change from WT",
+                   main="Collateral Drug Screen",
+                   angle_col = 315,
+                   cellwidth = 50,
+                   cellheight=10,
+                   color = pal, breaks=breaks_fc2,
+                   na_col="black",
+                   filename = here("Figures", "Collateral Response",
+                                   "chla9_cs_heatmap_pilotdrugs.png"))
+```
+
+
+
+# Response Metric (AUC or norm lumi) Over Time
+
+AUC over time
+
+```{r}
+auc_drugs = unique(auc$drug)
+
+auc = auc %>%
+  mutate(cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10
+                               ))
+
+for(i in 1:length(auc_drugs)){
+  cur_drug=auc_drugs[i]
+  cur_data=auc[which(auc$drug==cur_drug),]
+  
+  ggplot(cur_data, aes(x=cycle_num, y=auc, col=ev_rep)) +
+    annotate("rect", xmin = -Inf, xmax = Inf,
+           ymin = min(na.omit(auc[which(auc$drug==cur_drug &
+                                          (auc$ev_rep=="8"|auc$ev_rep=="9"|auc$ev_rep=="10")),"auc"])),
+           ymax = max(na.omit(auc[which(auc$drug==cur_drug &
+                                          (auc$ev_rep=="8"|auc$ev_rep=="9"|auc$ev_rep=="10")),"auc"])),
+           fill = "black", alpha = .2, color = NA) +
+    geom_line(size=1, alpha=0.7, data=cur_data[!is.na(cur_data$auc),]) +
+    geom_point(size=2.5, alpha=0.7) +
+    scale_x_continuous(breaks=seq(1:10)) +
+    scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                     "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+    theme(text = element_text(size = 15),
+          axis.text = element_text(size=15))+
+    labs(title=paste0(cur_drug, " AUC Over Time"),
+         x="Cycle Number",
+         y="AUC",
+         col="Evol. Rep")
+  
+  ggsave(here("Figures", "Collateral Response", "Response Over Time",
+              paste0(cur_drug, "_auc_over_time_R7.png")),
+         width=8, height=5)
+  
+}
+```
+
+non-AUC over time
+
+```{r}
+nonauc_drugs = unique(non_auc_av$drug)
+
+non_auc_av = non_auc_av %>%
+  mutate(cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10
+                               ))
+
+for(i in 1:length(nonauc_drugs)){
+  cur_drug=nonauc_drugs[i]
+  cur_data = non_auc_av[which(non_auc_av$drug==cur_drug),]
+  
+  ggplot(cur_data, aes(x=cycle_num, y=value_norm, col=ev_rep)) +
+    annotate("rect", xmin = -Inf, xmax = Inf,
+           ymin = min(na.omit(non_auc_av[which(non_auc_av$drug==cur_drug &
+                                          (non_auc_av$ev_rep=="8"|
+                                             non_auc_av$ev_rep=="9"|
+                                             non_auc_av$ev_rep=="10")),"value_norm"])),
+           ymax = max(na.omit(non_auc_av[which(non_auc_av$drug==cur_drug &
+                                          (non_auc_av$ev_rep=="8"|
+                                             non_auc_av$ev_rep=="9"|
+                                             non_auc_av$ev_rep=="10")),"value_norm"])),
+           fill = "black", alpha = .2, color = NA) +
+    geom_line(size=1, alpha=0.6, data=cur_data[!is.na(cur_data$value_norm),]) +
+    geom_point(size=2.5, alpha=0.7) +
+    scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                     "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+    scale_x_continuous(breaks=seq(1:10)) +
+    theme(text = element_text(size = 15),
+          axis.text = element_text(size=15))+
+    labs(title=paste0(cur_drug, " Response Over Time"),
+         x="Cycle Number",
+         y="Normalized Luminescence",
+         col="Evol. Rep")
+  
+  ggsave(here("Figures", "Collateral Response", "Response Over Time",
+              paste0(cur_drug, "_normlumi_over_time.png")),
+         width=8, height=5)
+  
+}
+```
+
+
+
+
+
+# Waterfalls
+
+## Plotting Function
+
+Plot waterfalls using both delta + log2FC (in separate plots)
+
+```{r}
+waterfall = function(data = delta, drug_name){
+  
+  data_sub = data %>% filter(drug==drug_name) %>%
+    drop_na(delta, fc) %>% #rm rows with no data in delta or fc cols
+    mutate(color = case_when(delta==0 ~ "white",
+                             delta < 0 ~ "#8AADF5",
+                             delta > 0 ~ "#dd2d4a"),
+           outline = case_when(delta==0 ~ "#463f3a",
+                             delta < 0 ~ "#637BAC",
+                             delta > 0 ~ "#880d1e"))
+  
+  
+  
+  #concatenate all WT IDs to a single row, since theyre all the same
+  data_sub = data_sub[-which(data_sub$cycle=="WT" & data_sub$ev_rep != 1),]
+  data_sub[which(data_sub$cycle=="WT"), "id"] = "WT"
+  
+  data_sub = data_sub %>%
+    mutate(id = factor(id))
+  
+  #bold the DMSO controls in the x axis
+  bold.ids <- droplevels(as.vector(data_sub %>% 
+                          filter(ev_rep=="8"|ev_rep=="9"|ev_rep=="10"))$id)
+
+  data_sub = data_sub %>% 
+    mutate(highlight = case_when(
+      id %in% bold.ids ~ "bold",
+      TRUE ~ "plain"
+    ))
+  
+  if(drug_name %in% mult_conc){
+    
+    #delta
+    plot = ggplot(data_sub, aes(x=reorder(id, -delta, sum), y=delta, 
+                         fill=color, color=outline)) +
+      geom_col() +
+      scale_color_identity() +
+      scale_fill_identity() +
+      
+      labs(title=paste0("Change in ", drug_name, " Response Across Evolutionary Time"),
+           y="Change in Response (AUC)",
+           x="Time Point & Evol. Rep ID") +
+      
+      theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1, 
+                                       face = data_sub[order(data_sub$delta, decreasing = TRUE),"highlight"]),
+            legend.position = "none",
+            text=element_text(size=15),
+            axis.text = element_text(size=12))
+    
+    ggsave(here("Figures", "Collateral Response", "Waterfalls", "Delta",
+                paste0(drug_name, "_waterfall_delta.png")),
+           width=11, height=6)
+    
+    #log2fc
+    ggplot(data_sub, aes(x=reorder(id, -fc, sum), y=fc, 
+                         fill=color, color=outline)) +
+      geom_col() +
+      scale_color_identity() +
+      scale_fill_identity() +
+      
+      labs(title=paste0("Change in ", drug_name, " Response Across Evolutionary Time"),
+           y="Log2 Fold-Change in Response (AUC)",
+           x="Time Point & Evol. Rep ID") +
+      
+      theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1, 
+                                       face = data_sub[order(data_sub$delta, decreasing = TRUE),"highlight"]),
+            legend.position = "none",
+            text=element_text(size=15),
+            axis.text = element_text(size=12))
+    
+    ggsave(here("Figures", "Collateral Response", "Waterfalls", "Log2FC",
+                paste0(drug_name, "_waterfall_log2fc.png")),
+           width=11, height=6)
+    
+    
+  } else {
+    #delta
+    plot = ggplot(data_sub, aes(x=reorder(id, -delta, sum), y=delta, 
+                         fill=color, color=outline)) +
+      geom_col() +
+      scale_color_identity() +
+      scale_fill_identity() +
+      
+      labs(title=paste0("Change in ", drug_name, " Response Across Evolutionary Time"),
+           y="Change in Response (% Survival at 10uM)",
+           x="Time Point & Evol. Rep ID") +
+      
+      theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1, 
+                                       face = data_sub[order(data_sub$delta, decreasing = TRUE),"highlight"]),
+            legend.position = "none",
+            text=element_text(size=15),
+            axis.text = element_text(size=12))
+    
+    ggsave(here("Figures", "Collateral Response", "Waterfalls", "Delta",
+                paste0(drug_name, "_waterfall_delta.png")),
+           width=11, height=6)
+    
+    #log2fc
+    plot = ggplot(data_sub, aes(x=reorder(id, -fc, sum), y=fc, 
+                         fill=color, color=outline)) +
+      geom_col() +
+      scale_color_identity() +
+      scale_fill_identity() +
+      
+      labs(title=paste0("Change in ", drug_name, " Response Across Evolutionary Time"),
+           y="Log2 Fold-Change in Response (% Survival at 10uM)",
+           x="Time Point & Evol. Rep ID") +
+      
+      theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1, 
+                                       face = data_sub[order(data_sub$delta, decreasing = TRUE),"highlight"]),
+            legend.position = "none",
+            text=element_text(size=15),
+            axis.text = element_text(size=12))
+    
+    ggsave(here("Figures", "Collateral Response", "Waterfalls", "Log2FC",
+                paste0(drug_name, "_waterfall_log2fc.png")),
+           width=11, height=6)
+  }
+  
+  
+  return(plot)
+}
+```
+
+```{r}
+waterfall_exp_only = function(data = delta, drug_name){
+  
+  data_sub = data %>% filter(drug==drug_name & 
+                               (ev_rep != 8 & ev_rep != 9 & ev_rep != 10)) %>%
+    drop_na(delta, fc) %>% #rm rows with no data in delta or fc cols
+    mutate(color = case_when(delta==0 ~ "white",
+                             delta < 0 ~ "#8AADF5",
+                             delta > 0 ~ "#dd2d4a"),
+           outline = case_when(delta==0 ~ "#463f3a",
+                             delta < 0 ~ "#637BAC",
+                             delta > 0 ~ "#880d1e"))
+  
+  
+  
+  #concatenate all WT IDs to a single row, since theyre all the same
+  data_sub = data_sub[-which(data_sub$cycle=="WT" & data_sub$ev_rep != 1),]
+  data_sub[which(data_sub$cycle=="WT"), "id"] = "WT"
+  
+  data_sub = data_sub %>%
+    mutate(id = factor(id))
+  
+  if(drug_name %in% mult_conc){
+    
+    #log2fc
+    ggplot(data_sub, aes(x=reorder(id, -fc, sum), y=fc, 
+                         fill=color, color=outline)) +
+      geom_col() +
+      scale_color_identity() +
+      scale_fill_identity() +
+      
+      labs(title=paste0("Change in ", drug_name, " Response Across Evolutionary Time"),
+           y="Log2 Fold-Change in Response (AUC)",
+           x="Time Point & Evol. Rep ID") +
+      theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1),
+            legend.position = "none",
+            text=element_text(size=15),
+            axis.text = element_text(size=12))
+    
+    ggsave(here("Figures", "Collateral Response", "Waterfalls", "Exp Only",
+                paste0(drug_name, "_waterfall_log2fc_exp_only.png")),
+           width=11, height=6)
+    
+    
+  } else {
+    
+    #log2fc
+    plot = ggplot(data_sub, aes(x=reorder(id, -fc, sum), y=fc, 
+                         fill=color, color=outline)) +
+      geom_col() +
+      scale_color_identity() +
+      scale_fill_identity() +
+      
+      labs(title=paste0("Change in ", drug_name, " Response Across Evolutionary Time"),
+           y="Log2 Fold-Change in Response (% Survival at 10uM)",
+           x="Time Point & Evol. Rep ID") +
+      
+      theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1),
+            legend.position = "none",
+            text=element_text(size=15),
+            axis.text = element_text(size=12))
+    
+    ggsave(here("Figures", "Collateral Response", "Waterfalls", "Exp Only",
+                paste0(drug_name, "_waterfall_log2fc_exp_only.png")),
+           width=11, height=6)
+  }
+  
+  
+  return(plot)
+}
+```
+
+
+## Prep Data
+
+```{r}
+data_av = readRDS(here("Data","Collateral Screens","av_trip.rds"))
+mult_conc = as.character(unique(auc$drug))
+
+#keep the delta we calculated for the drugs treated with 1 conc
+delta_nonauc = data_av[!(data_av$drug %in% mult_conc),] %>%
+  select(-value_norm)
+  
+#calc delta using AUC for the other drugs
+auc$delta = NA #calculate change from the WT
+drugs = unique(auc$drug)
+cycles = unique(auc$cycle)
+for(i in 1:10){ #go through each evol rep
+  for(j in 1:length(drugs)){ #go through each drug
+    subset2 = auc %>%
+      filter(drug==drugs[j], ev_rep==i)
+    subset2 = subset2 %>%
+      mutate(delta = auc - subset2$auc[which(subset2$cycle=="WT")],
+             fc = log((auc / subset2$auc[which(subset2$cycle=="WT")]), base=2)) %>%
+      select(-auc)
+
+    for(k in 1:length(cycles)){ #go through each cycle
+      auc[which(auc$cycle==cycles[k] &
+                      auc$drug==drugs[j] &
+                      auc$ev_rep==i), "delta"] = subset2[which(subset2$cycle==cycles[k]), "delta"]
+      auc[which(auc$cycle==cycles[k] &
+                      auc$drug==drugs[j] &
+                      auc$ev_rep==i), "fc"] = subset2[which(subset2$cycle==cycles[k]), "fc"]
+    }
+  }
+}
+
+delta = full_join(delta_nonauc,
+                  auc%>%select(-auc))
+```
+
+```{r}
+saveRDS(delta, 
+        here("Data", "Collateral Screens", "delta_cs.rds"))
+
+delta=readRDS(here("Data", "Collateral Screens", "delta_cs.rds"))
+```
+
+
+## Plot waterfalls
+
+```{r}
+drugs = unique(delta$drug)
+for(i in 1:length(drugs)){
+  print(i)
+  drug=paste0(drugs[i])
+  
+  waterfall(delta, drug)
+}
+```
+
+waterfalls without control replicates
+
+```{r}
+for(i in 1:length(drugs)){
+  print(i)
+  drug=paste0(drugs[i])
+  
+  waterfall_exp_only(delta, drug)
+}
+```
+
+
+
+## Plot boxplots of log2FC across all drugs
+
+```{r}
+#load drug info so we can color be category
+drug_info = readxl::read_xlsx(here("Info", "collateral_screen_info.xlsx"))
+colnames(drug_info) = tolower(colnames(drug_info)) #make the column names compatible
+plot_delta = merge(delta, drug_info, by="drug") #combine with dr data
+plot_delta = plot_delta %>% #factor the categories and order the way i want
+  mutate(category = factor(category, ordered=T,
+                           levels=c("cytotoxic", "targeted", 
+                                    "experimental anti cancer",
+                                    "potential repurposing for cancer")),
+         er_category = case_when(as.numeric(ev_rep)>=8~"ctrl",
+                                 TRUE~"exp")) %>%
+  filter(drug != "STS" & drug != "DMSO")
+```
+
+all drugs
+```{r}
+#plot log2FC of all samples
+ggplot(plot_delta, aes(x=reorder(drug, -fc, na.rm=T), y=fc,
+                  col=category, fill=category)) +
+  geom_abline(intercept=0,slope=0) +
+  geom_boxplot(alpha=0.6) +
+  geom_jitter(width=0.1, alpha=0.2) +
+  scale_y_continuous(breaks=seq(-7, 4, by=1)) +
+  scale_color_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  scale_fill_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  theme(axis.text.x=element_text(size=15, angle=55, 
+                                 hjust=1.1, vjust=1),
+        axis.text.y=element_text(size=15),
+        axis.title=element_text(size=15),
+        title=element_text(size=15)) +
+  labs(title="Collateral Response Across Drugs",
+       x="Drug",
+       y="Log2(Fold Change)",
+       col="Drug Class",
+       fill="Drug Class")
+
+ggsave(here("Figures", "Collateral Response", "cs_boxplot_l2fc_all_drugs.png"),
+       height=8, width=12)
+
+
+#plot without the controls
+ggplot(plot_delta %>% filter(ev_rep!=8&ev_rep!=9&ev_rep!=10),
+       aes(x=reorder(drug, -fc, na.rm=T), y=fc,
+                  col=category, fill=category)) +
+  geom_abline(intercept=0,slope=0) +
+  geom_boxplot(alpha=0.6) +
+  geom_jitter(width=0.1, alpha=0.2) +
+  scale_y_continuous(breaks=seq(-7, 4, by=1)) +
+  scale_color_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  scale_fill_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  theme(axis.text.x=element_text(size=15, angle=55, 
+                                 hjust=1, vjust=1),
+        axis.text.y=element_text(size=15),
+        axis.title=element_text(size=15),
+        title=element_text(size=15)) +
+  labs(title="Collateral Response Across Drugs",
+       x="Drug",
+       y="Log2(Fold Change)",
+       col="Drug Class",
+       fill="Drug Class")
+
+ggsave(here("Figures", "Collateral Response", "cs_boxplot_l2fc_all_drugs_no_ctrls.png"),
+       height=8, width=12)
+```
+
+only drug classes
+```{r}
+#plot log2FC of all samples
+ggplot(plot_delta, aes(x=category, y=fc,
+                  col=category, fill=category)) +
+  geom_abline(intercept=0,slope=0) +
+  geom_violin(alpha=0.4) +
+  geom_boxplot(alpha=0.5, width=0.25) +
+  # geom_jitter(width=0.3, alpha=0.2) +
+  scale_y_continuous(breaks=seq(-7, 4, by=1)) +
+  scale_color_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  scale_fill_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  theme(axis.text.x=element_text(size=15, angle=15, 
+                                 hjust=1, vjust=1),
+        axis.text.y=element_text(size=15),
+        axis.title=element_text(size=15),
+        title=element_text(size=15),
+        legend.position = "none") +
+  labs(title="Collateral Response Across Drugs",
+       x="Drug",
+       y="Log2(Fold Change)",
+       col="Drug Class",
+       fill="Drug Class")
+
+ggsave(here("Figures", "Collateral Response", "cs_boxplot_l2fc_by_class.png"),
+       height=8, width=10)
+```
+
+wo ctrls
+```{r}
+#plot log2FC of all samples
+ggplot(plot_delta %>% filter(ev_rep!="8"&ev_rep!="9"&ev_rep!="10"),
+       aes(x=category, y=fc,
+                  col=category, fill=category)) +
+  geom_abline(intercept=0,slope=0) +
+  geom_violin(alpha=0.4) +
+  geom_boxplot(alpha=0.5, width=0.25) +
+  # geom_jitter(width=0.3, alpha=0.2) +
+  scale_y_continuous(limits=c(-6.5, 3.5), breaks=seq(-7, 3, by=1)) +
+  scale_color_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  scale_fill_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  theme(axis.text.x=element_text(size=15, angle=15, 
+                                 hjust=1, vjust=1),
+        axis.text.y=element_text(size=15),
+        axis.title=element_text(size=15),
+        title=element_text(size=15),
+        legend.position = "none") +
+  labs(title="Collateral Response Across Drugs (experimental replicates only)",
+       x="Drug",
+       y="Log2(Fold Change)",
+       col="Drug Class",
+       fill="Drug Class")
+
+ggsave(here("Figures", "Collateral Response", "cs_boxplot_l2fc_by_class_exp_only.png"),
+       height=8, width=10)
+```
+
+onyl ctrls
+```{r}
+#plot log2FC of all samples
+ggplot(plot_delta %>% filter(ev_rep=="8"|ev_rep=="9"|ev_rep=="10"),
+       aes(x=category, y=fc,
+                  col=category, fill=category)) +
+  geom_abline(intercept=0,slope=0) +
+  geom_violin(alpha=0.4) +
+  geom_boxplot(alpha=0.5, width=0.25) +
+  # geom_jitter(width=0.3, alpha=0.2) +
+  scale_y_continuous(breaks=seq(-7, 4, by=1)) +
+  scale_color_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  scale_fill_manual(values=c("#00b4d8", "#6a994e", "#ff70a6", "#9f86c0")) +
+  theme(axis.text.x=element_text(size=15, angle=15, 
+                                 hjust=1, vjust=1),
+        axis.text.y=element_text(size=15),
+        axis.title=element_text(size=15),
+        title=element_text(size=15),
+        legend.position = "none") +
+  labs(title="Collateral Response Across Drugs (control replicates only)",
+       x="Drug",
+       y="Log2(Fold Change)",
+       col="Drug Class",
+       fill="Drug Class")
+
+ggsave(here("Figures", "Collateral Response", "cs_boxplot_l2fc_by_class_ctrl_only.png"),
+       height=8, width=10)
+```

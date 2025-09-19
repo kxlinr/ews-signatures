@@ -1,0 +1,184 @@
+---
+title: "cyclophosphamide freeze test"
+author: "Kristi Lin-Rahardja"
+date: "2023-11-08"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(tidyverse)
+
+source("hill_fit.R")
+
+conflicted::conflict_prefer("mutate", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+conflicted::conflict_prefer("select", "dplyr")
+```
+
+
+# Load Data
+
+```{r}
+raw = read_xlsx(here("Data",
+                   "cyc_freeze.xlsx"))[c(34:45),c(1:25)]
+```
+
+# Reformat Data
+
+Reformat the data from wide to long and label plate replicates.
+
+```{r}
+x=438 #uM = starting conc
+vec=rep.int(0, 24)
+for(i in 1:23){
+  vec[i] = x
+  x=x/2
+}
+vec = vec[-23] #i was in a rush and ran out of CTG for the last/lowest conc (before 0 drug col)
+
+raw1 = data.frame(t(raw[c(1:12), c(2:23, 25)])) %>%
+    mutate(conc = vec)
+colnames(raw1) = c("ex1_1", "ex1_2", "ex1_3",
+                   "ex2_1", "ex2_2", "ex2_3",
+                   "ex3_1", "ex3_2", "ex3_3",
+                   "nt_1", "nt_2", "nt_3", "conc") 
+
+raw_long = pivot_longer(raw1, cols = c(1:12), names_to = "sample", values_to = "rfu")
+ 
+class(raw_long$rfu) = "numeric"
+```
+
+
+
+# Normalize
+
+```{r}
+n_av = as.numeric(colMeans(raw_long %>% 
+                             filter(conc==0) %>% 
+                             select(rfu)))
+p_av = as.numeric(colMeans(raw_long %>% 
+                             filter(conc==438) %>% 
+                             select(rfu)))
+
+norm = raw_long %>%
+  mutate(rfu_norm = (rfu-n_av)/p_av)
+```
+
+
+Calculate averages of the technical reps.
+
+```{r}
+ex1 = norm %>%
+  filter(sample=="ex1_1"|sample=="ex1_2"|sample=="ex1_3") %>%
+  group_by(conc) %>%
+  summarise_at(vars(rfu_norm), list(av1 = mean))
+ex2 = norm %>%
+  filter(sample=="ex2_1"|sample=="ex2_2"|sample=="ex2_3") %>%
+  group_by(conc) %>%
+  summarise_at(vars(rfu_norm), list(av2 = mean))
+ex3 = norm %>%
+  filter(sample=="ex3_1"|sample=="ex3_2"|sample=="ex3_3") %>%
+  group_by(conc) %>%
+  summarise_at(vars(rfu_norm), list(av3 = mean))
+nt = norm %>%
+  filter(sample=="nt_1"|sample=="nt_2"|sample=="nt_3") %>%
+  group_by(conc) %>%
+  summarise_at(vars(rfu_norm), list(av_n = mean))
+
+av = do.call(cbind, list(ex1,ex2,ex3,nt))
+av = av[,-c(3,5,7)]
+
+
+av_long = pivot_longer(av, cols=c(2:5),
+                       names_to="sample", values_to="rfu_av")
+```
+
+
+
+
+# Plot
+
+All replicates
+
+```{r}
+ggplot(norm, aes(x=conc, y=rfu_norm, col=sample)) +
+  geom_point(alpha=0.5) +
+  # geom_line(alpha=0.9) +
+  geom_smooth(se=FALSE) +
+  scale_color_manual(values = c("#9b2226", "#ae2012", "#bb3e03",
+                                "#0f4c5c", "#005f73", "#0a9396",
+                                "#31572c", "#4f772d", "#90a955",
+                                "#ff0a54", "#ff477e", "#ff5c8a")) +
+  scale_x_continuous(trans="log2") +
+  labs(title="Cyclophosphamide Freezing Test",
+       x="log2(dose) (uM)",
+       y="Survival (normalized RFU)")
+```
+
+averages
+
+```{r}
+ggplot(av_long, aes(x=conc, y=rfu_av, col=sample)) +
+  geom_point() +
+  geom_line() +
+  scale_color_manual(values = c("#ff5c8a","#bb3e03","#0a9396","#90a955")) +
+  scale_x_continuous(trans="log2") +
+  labs(title="Cyclophosphamide Freezing Test",
+       x="log2(dose) (uM)",
+       y="Survival (normalized RFU)")
+```
+
+
+# prettify
+
+make it nicer to send to drug screen core ppl
+
+```{r}
+av_filter = av_long %>%
+  filter(sample != "av_n")
+
+av_filter[av_filter$sample=="av1", 2] = "frozen unactivated cyc"
+av_filter[av_filter$sample=="av2", 2] = "frozen activated cyc"
+av_filter[av_filter$sample=="av3", 2] = "fresh cyc"
+```
+
+fit hill fx
+
+```{r}
+av_filter2 = av_filter %>%
+  mutate(drug="Cyclophosphamide",
+         dose=conc,
+         unit="uM",
+         rep=sample,
+         pct_surv=rfu_av) %>%
+  select(drug, dose, unit, rep, pct_surv)
+```
+
+```{r}
+av_fit = find_ec50(data=av_filter2, 
+                   drug="Cyclophosphamide", 
+                   n_reps=3)
+```
+
+
+```{r}
+ggplot(av_filter, aes(x=conc, y=rfu_av, col=sample)) +
+  geom_point() +
+  geom_smooth(se=FALSE, size=0.3) +
+  scale_color_manual(values = c("#bb3e03","#0a9396","#90a955")) +
+  scale_x_continuous(trans="log2") +
+  labs(title="Cyclophosphamide Freezing Test",
+       x="log2(dose) (uM)",
+       y="Survival (normalized RFU)")
+
+ggsave(here("Plots", "cyc_freeze_drc.png"),
+       width=10, height=8)
+```
+

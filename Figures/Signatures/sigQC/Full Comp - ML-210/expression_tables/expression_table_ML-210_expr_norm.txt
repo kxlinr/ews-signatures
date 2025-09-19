@@ -1,0 +1,4 @@
+Proportion_above_threshold	NA proportion
+CXXC5-AS1	1	0
+HOXD3	1	0
+PLEKHA8	1	0

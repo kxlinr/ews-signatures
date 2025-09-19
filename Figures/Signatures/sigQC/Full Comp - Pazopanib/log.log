@@ -1,0 +1,21 @@
+LOG FILE CREATED: 2025-09-17 10:09:13.141756
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Expression and density graphs created successfully.
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  [1m[33mError[39m in `.mapGeneSetsToFeatures()`:[22m
+[38;5;251m[31m✖[38;5;251m No identifiers in the gene sets could be matched to the identifiers in the expression data.[39m
+
+Standardisation compared successfully.
+Error when creating expression heatmaps for expr_norm Pazopanib_trim: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Radar chart made successfully.
+2025-09-17 10:09:34.593204 Computing the Negative Control...DONE
+DONE
+2025-09-17 10:13:24.815382 Computing the Negative Control...DONE
+DONE
+2025-09-17 10:17:01.475246 Computing the Negative Control...DONE
+DONE

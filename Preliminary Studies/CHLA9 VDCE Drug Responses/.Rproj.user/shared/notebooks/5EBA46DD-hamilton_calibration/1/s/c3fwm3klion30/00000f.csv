@@ -1,0 +1,8 @@
+"0","library(here)"
+"2","here() starts at C:/Users/kxlin/Documents/PhD/Projects/EWS-Evolution/Preliminary Studies/CHLA9 VDCE Drug Responses
+"
+"0","library(readxl)"
+"0","library(patchwork)"
+"0","library(segmented)"
+"2","Error in library(segmented) : there is no package called ‘segmented’
+"

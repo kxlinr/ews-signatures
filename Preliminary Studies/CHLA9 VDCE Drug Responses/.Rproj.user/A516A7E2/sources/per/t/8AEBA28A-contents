@@ -1,0 +1,356 @@
+---
+title: "evaporation test"
+author: "Kristi Lin-Rahardja"
+date: "2024-02-21"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen=999)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(tidyverse)
+```
+
+```{r}
+d3_96w = read_xlsx(here("Data", "chla9_evap_test_96w_day3.xlsx"))[c(40:47),-1]
+d5_96w = read_xlsx(here("Data", "chla9_evap_test_96w_day5.xlsx"))[c(40:47),-1]
+d3_384w = read_xlsx(here("Data", "chla9_evap_test_384w_day3.xlsx"))[c(40:55),-1]
+d5_384w = read_xlsx(here("Data", "chla9_evap_test_384w_day5.xlsx"))[c(40:55),-1]
+```
+
+```{r}
+#other chla9 tests
+gap_96w = read_xlsx(here("Data", "chla9_gap_vdc_ec_96w_d5.xlsx"))[c(40:47),-1]
+gap_384w = read_xlsx(here("Data", "chla9_gap_vdc_ec_384w_d5.xlsx"))[c(40:55),-1]
+
+cd_96w = read_xlsx(here("Data", "chla9_cyc_dox_96w_d5.xlsx"))[c(40:47),-1]
+cd_384w = read_xlsx(here("Data", "chla9_cyc_dox_384w_d5.xlsx"))[c(40:55),-1]
+```
+
+```{r}
+#pc9 assays
+pc9_gef = read_xlsx(here("Data", "pc9_gfp_gef_96w_d5.xlsx"))[c(34:41),-1]
+pc9_vdc_ec = rev(read_xlsx(here("Data", "pc9_gfp_vdc_ec_96w_d5.xlsx"))[c(34:41),-1])
+pc9_mch_vdc_ec = read_xlsx(here("Data", "pc9_egfr_mchry_vdc_ec_96w_d5.xlsx"))[c(40:47),-1]
+```
+
+# Reformat Data
+
+```{r}
+reformat_evap_test = function(wells, data){
+  data$row = seq(1:nrow(data))
+  if(wells==96){
+    colnames(data) = c("1", "2", "3", "4",
+                       "5","6","7","8","9",
+                       "10", "11", "12", "row")
+    data = pivot_longer(data, 
+                        cols=c("1", "2", "3", "4",
+                       "5","6","7","8","9",
+                       "10", "11", "12"),
+                       values_to = "lumi",
+                       names_to = "column")
+    
+    data = data %>%
+      mutate(lumi = as.numeric(lumi),
+             row = factor(row, ordered=TRUE,
+                          levels=order(seq(1:8), decreasing=TRUE)),
+             column = factor(column, ordered=TRUE,
+                             levels=seq(1:12)))
+    
+  } else if (wells == 384){
+    colnames(data) = c("1", "2", "3", "4",
+                       "5","6","7","8","9",
+                       "10", "11", "12", "13",
+                       "14", "15", "16", "17",
+                       "18", "19", "20", "21",
+                       "22", "23", "24","row")
+    data = pivot_longer(data, 
+                        cols=c("1", "2", "3", "4",
+                       "5","6","7","8","9",
+                       "10", "11", "12", "13",
+                       "14", "15", "16", "17",
+                       "18", "19", "20", "21",
+                       "22", "23", "24"),
+                       values_to = "lumi",
+                       names_to = "column")
+    
+    data = data %>%
+      mutate(lumi = as.numeric(lumi),
+             row = factor(row, ordered=TRUE,
+                          levels=order(seq(1:16),decreasing=TRUE)),
+             column = factor(column, ordered=TRUE,
+                             levels=seq(1:24)))    
+    
+  }
+  
+  p = colMeans(data %>% filter(column==1) %>% select(lumi))
+  n = colMeans(data %>% filter(column==max(data$column)) %>% select(lumi))
+  
+  data = data %>%
+    mutate(pct_surv = (lumi-p)/n)
+  
+  return(data)
+}
+```
+
+```{r}
+#original assays
+d3_96w_long = reformat_evap_test(96, d3_96w)
+d5_96w_long = reformat_evap_test(96, d5_96w)
+
+d3_384w_long = reformat_evap_test(384, d3_384w)
+d5_384w_long = reformat_evap_test(384, d5_384w)
+```
+
+```{r}
+gap_96w_long = reformat_evap_test(96, gap_96w)
+gap_384w_long = reformat_evap_test(384, gap_384w)
+
+cd_96w_long = reformat_evap_test(96, cd_96w)
+cd_384w_long = reformat_evap_test(384, cd_384w)
+```
+
+```{r}
+pc9_gef_long = reformat_evap_test(96, pc9_gef)
+pc9_vdc_ec_long = reformat_evap_test(96, pc9_vdc_ec)
+pc9_mch_vdc_ec_long = reformat_evap_test(96, pc9_mch_vdc_ec)
+```
+
+
+# Plot Raw Values
+
+## 96 wells
+
+```{r}
+#raw luminescence
+d3_96_p_raw = ggplot(d3_96w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 3 - 96 wells")
+ggsave(here("Plots", "evap_test_96w_d3.png"),
+       width=7, height=4)
+
+#normalized to col 1 and 12
+d3_96_p_norm = ggplot(d3_96w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 3 - 96 wells")
+```
+
+```{r}
+#raw luminescence
+d5_96_p_raw = ggplot(d5_96w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 5 - 96 wells")
+ggsave(here("Plots", "evap_test_96w_d3.png"),
+       width=7, height=4)
+
+#normalized to col 1 and 12
+d5_96_p_norm = ggplot(d5_96w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 5 - 96 wells")
+```
+
+```{r}
+d3_96_p_raw / d5_96_p_raw
+ggsave(here("Plots", "evap_test_96w_raw.png"),
+       width=7, height=8)
+
+d3_96_p_norm / d5_96_p_norm
+ggsave(here("Plots", "evap_test_96w.png"),
+       width=7, height=8)
+```
+
+## 384 wells
+
+```{r}
+#raw luminescence
+d3_384_p_raw = ggplot(d3_384w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 3 - 384 wells")
+ggsave(here("Plots", "evap_test_384w_d3.png"),
+       width=7, height=4)
+
+#normalized to col 1 and 24
+d3_384_p_norm = ggplot(d3_384w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 3 - 384 wells")
+```
+
+```{r}
+#raw luminescence
+d5_384_p_raw = ggplot(d5_384w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 5 - 384 wells")
+ggsave(here("Plots", "evap_test_384w_d3.png"),
+       width=7, height=4)
+
+#normalized to col 1 and 24
+d5_384_p_norm = ggplot(d5_384w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Day 5 - 384 wells")
+```
+
+```{r}
+d3_384_p_raw / d5_384_p_raw
+ggsave(here("Plots", "evap_test_384w_raw.png"),
+       width=7, height=8)
+
+d3_384_p_norm / d5_384_p_norm
+ggsave(here("Plots", "evap_test_384w.png"),
+       width=7, height=8)
+```
+
+
+
+```{r}
+d3_96w_long %>%
+  group_by(column) %>%
+  summarise_at(vars(pct_surv), list(name = mean)) %>%
+  mutate(plate = "96w",
+         day="3")
+
+d3_384w_long %>%
+  group_by(column) %>%
+  summarise_at(vars(pct_surv), list(name = mean)) %>%
+  mutate(plate = "384w",
+         day="3")
+```
+
+
+
+# Other Tests
+```{r}
+gap_96w_long = reformat_evap_test(96, gap_96w)
+gap_384w_long = reformat_evap_test(384, gap_384w)
+
+cd_96w_long = reformat_evap_test(96, cd_96w)
+cd_384w_long = reformat_evap_test(384, cd_384w)
+```
+
+```{r}
+pc9_gef_long = reformat_evap_test(96, pc9_gef)
+pc9_vdc_ec_long = reformat_evap_test(96, pc9_vdc_ec)
+pc9_mch_vdc_ec_long = reformat_evap_test(96, pc9_mch_vdc_ec)
+```
+
+## Raw
+
+```{r}
+gap_96w_raw = ggplot(gap_96w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "VDC/EC + Gap - 96 wells")
+gap_384w_raw = ggplot(gap_384w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "VDC/EC + Gap - 384 wells")
+
+gap_96w_raw / gap_384w_raw
+ggsave(here("Plots", "evap_test_gap_vdc_ec_raw.png"),
+       width=7, height=8)
+```
+
+```{r}
+cd_96w_raw = ggplot(cd_96w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Cyc/Dox - 96 wells")
+cd_384w_raw = ggplot(cd_384w_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Cyc/Dox - 384 wells")
+
+cd_96w_raw / cd_384w_raw
+ggsave(here("Plots", "evap_test_cyc_dox_raw.png"),
+       width=7, height=8)
+```
+
+## Norm
+
+```{r}
+gap_96w_norm = ggplot(gap_96w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "VDC/EC + Gap - 96 wells")
+gap_384w_norm = ggplot(gap_384w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "VDC/EC + Gap - 384 wells")
+
+gap_96w_norm / gap_384w_norm
+ggsave(here("Plots", "evap_test_gap_vdc_ec.png"),
+       width=7, height=8)
+```
+
+```{r}
+cd_96w_norm = ggplot(cd_96w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Cyc/Dox - 96 wells")
+cd_384w_norm = ggplot(cd_384w_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=8, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "Cyc/Dox - 384 wells")
+
+cd_96w_norm / cd_384w_norm
+ggsave(here("Plots", "evap_test_cyc_dox.png"),
+       width=7, height=8)
+```
+
+# PC9 Tests
+
+## Raw
+
+```{r}
+pc9_gef_raw = ggplot(pc9_gef_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "PC9 - Gefitinib")
+pc9_vdc_ec_raw = ggplot(pc9_vdc_ec_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "PC9 - VDC/EC")
+pc9_mch_vdc_ec_raw = ggplot(pc9_mch_vdc_ec_long, aes(x=column, y=row, col=lumi)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "PC9 EGFR+ - VDC/EC")
+
+pc9_gef_raw / pc9_vdc_ec_raw / pc9_mch_vdc_ec_raw
+ggsave(here("Plots", "evap_test_pc9_raw.png"),
+       width=7, height=10)
+```
+
+## Norm
+
+```{r}
+pc9_gef_norm = ggplot(pc9_gef_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "PC9 - Gefitinib")
+pc9_vdc_ec_norm = ggplot(pc9_vdc_ec_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "PC9 - VDC/EC")
+pc9_mch_vdc_ec_norm = ggplot(pc9_mch_vdc_ec_long, aes(x=column, y=row, col=pct_surv)) +
+  geom_point(size=16, shape=15) +
+  scale_colour_gradientn(colours = c("black", "#0077b6", "#48cae4", "#caf0f8", "#edfafd")) +
+  labs(title = "PC9 EGFR+ - VDC/EC")
+
+pc9_gef_norm / pc9_vdc_ec_norm / pc9_mch_vdc_ec_norm
+ggsave(here("Plots", "evap_test_pc9.png"),
+       width=7, height=10)
+```
+

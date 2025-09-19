@@ -1,0 +1,32 @@
+Validating serial dilution method for thermo nunc 384-well square plate
+
+Experimental Setup:
+- Testing using rhodamine B (1:10 dilution in PBS for max conc)
+- Highest concentration will be in column 1; manually plate 100uL in each well of col 1 before putting in the hamilton
+- Hamilton fills columns 2-24 with 50uL media
+- Transfers 50uL across columns for 1:2 dilution down the x-axis of the plate
+- Leaves final column with only 50uL media for negative control
+-*first run, measured abs @ 540nm but I think the media/phenol red interfered with it?
+-will repeat again, but measure fluorescence at 560/590 next time
+	- did 1 plate manually diluting and 2 plates using Hamilton
+	- script is updated to process these 3 plates and the results from before are in the "abs" folder. New results are in the "fluor" folder
+
+
+Analysis:
+- done in R, see `hamilton_rhb_dilution_test.Rmd`
+- `raw_od.png` shows expected vs observed.
+- `norm_od.png` shows the same, but with values normalized to the negative and positive controls for each plate
+
+Absorbance run:
+- each panel is a separate plate
+	- plates 1 & 2 are the same plate, re-used
+	- plates 3 & 4 are each new, unused plates
+- 16 technical replicates for each plate
+
+Fluorescence run:
+- each panel is a separate plate
+	- plate 1 is the manual dilution (I didn't do the full plate, hence fewer values)
+	- plate 2 was used in the Hamilton and was reused from a previous run (plate 4 from before)
+	- plate 3 was used int he Hamilton and was brand new
+
+

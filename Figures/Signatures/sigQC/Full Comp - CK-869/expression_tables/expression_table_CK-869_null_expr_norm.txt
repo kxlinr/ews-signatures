@@ -1,0 +1,6 @@
+Proportion_above_threshold	NA proportion
+AK5	1	0
+BBOF1	1	0
+PREP	1	0
+FAAH	1	0
+UBL7	1	0

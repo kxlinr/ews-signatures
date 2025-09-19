@@ -1,0 +1,6 @@
+"0","p_av1 = as.numeric(colMeans(man %>%
+  filter(conc==1) %>%
+  select(rfu)))
+"
+"2","Error in filter(., conc == 1) : object 'man' not found
+"

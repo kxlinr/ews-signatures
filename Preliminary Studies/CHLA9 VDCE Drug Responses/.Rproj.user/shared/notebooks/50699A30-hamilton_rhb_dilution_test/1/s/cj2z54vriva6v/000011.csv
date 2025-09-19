@@ -1,0 +1,4 @@
+"0","raw_data_long = reformat_data(raw_data)
+"
+"2","Error in rbind(data_long, rep3_lcong) : object 'rep3_lcong' not found
+"

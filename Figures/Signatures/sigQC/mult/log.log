@@ -1,0 +1,24 @@
+LOG FILE CREATED: 2025-05-15 11:08:43
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Expression and density graphs created successfully.
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error: 'ssgseaParam' is not an exported object from 'namespace:GSVA'
+
+Standardisation compared successfully.
+Expression heatmaps saved successfully.
+Expression heatmaps saved successfully.
+Expression heatmaps saved successfully.
+Expression heatmaps saved successfully.
+Bi-clustering completed successfully. No bi-clusters found among signature/dataset combinations.
+Binarized bi-clustering completed successfully. No binarized bi-clusters found among signature/dataset combinations.
+Radar chart made successfully.
+2025-05-15 11:09:42 Computing the Negative Control...DONE
+DONE
+2025-05-15 11:13:43 Computing the Negative Control...DONE
+DONE
+2025-05-15 11:17:36 Computing the Negative Control...DONE
+DONE
+2025-05-15 11:21:26 Computing the Negative Control...DONE
+DONE

@@ -1,0 +1,17 @@
+LOG FILE CREATED: 2025-05-16 15:54:33.870265
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Expression and density graphs created successfully.
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Standardisation compared successfully.
+Error when creating expression heatmaps for expr_norm FX-11: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Radar chart made successfully.
+2025-05-16 15:54:57.040587 Computing the Negative Control...DONE
+DONE
+LOG FILE CREATED: 2025-05-16 16:01:55.469079

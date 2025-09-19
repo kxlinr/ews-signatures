@@ -1,0 +1,4 @@
+sd_median_ratio	abs_skewness_ratio	prop_top_10_percent	prop_top_25_percent	prop_top_50_percent	coeff_of_var_ratio	med_prop_na	med_prop_above_med	autocor_median	standardization_comp	rho_mean_med	rho_pca1_med	rho_mean_pca1	prop_pca1_var
+expr_norm_Enzastaurin_trim	0.927410053081454	0.0245920435008747	0	0	0	0.989850516118115	1	1	0.598944835246205	0.823645563371591	0	0	0	0
+expr_norm_Enzastaurin_null	0.0191298707284346	0.0305449333838259	0	0.666666666666667	1	0.0984337661856334	1	0	1	1	0	0	0	0
+expr_norm_Enzastaurin	0.943740736068975	0.118520741411633	0.125	0.21875	0.21875	0.983103744445304	1	1	0.54208317906948	0.896735776872763	0	0	0	0

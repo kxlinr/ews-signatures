@@ -1,0 +1,6 @@
+"0","n_av_0 = as.numeric(colMeans(ham_mix_r %>%"
+"0","  filter(conc==0 & rep==""mix0"") %>%"
+"0","  select(rfu)))"
+"2","Error in filter(., conc == 0 & rep == ""mix0"") : 
+  object 'ham_mix_r' not found
+"

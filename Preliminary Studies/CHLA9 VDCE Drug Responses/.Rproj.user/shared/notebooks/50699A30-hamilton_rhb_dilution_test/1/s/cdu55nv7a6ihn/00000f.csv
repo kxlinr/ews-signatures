@@ -1,0 +1,6 @@
+"0","tip_merge$rfu_ham_og = as.numeric(as.vector(
+  norm_data_long%>%filter(sample==""X1""&rep==""rep1"") %>%select(rfu))$rfu)
+"
+"2","Error in filter(., sample == ""X1"" & rep == ""rep1"") : 
+  object 'norm_data_long' not found
+"

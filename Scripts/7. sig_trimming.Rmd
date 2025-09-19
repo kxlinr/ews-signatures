@@ -1,0 +1,890 @@
+---
+title: "Gene Signature Trimming"
+author: "Kristi Lin-Rahardja"
+date: "2025-05-21"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(warn=-1)
+```
+
+```{r}
+library(here)
+library(effsize) #for cliff's delta on expr bw genes
+library(glmnet) #for elastic net feature selection
+library(patchwork)
+library(pheatmap)
+library(sigQC)
+library(tidyverse)
+```
+
+# Load Original Signatures
+
+```{r}
+int_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs.rds"))
+int_sigs_e = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs_exp_only.rds"))
+```
+
+```{r}
+threshold=1/5
+```
+
+# Load Sample Data
+
+```{r load_samples}
+#sample lists of top and bot response
+samples = readRDS(here("Data", "Collateral Screens",
+                       paste0("all_drugs_seq_list_", round(threshold, 3), ".rds"))) %>%
+  mutate(id = case_when(substr(id, start=1, stop=2)=="WT" ~ "WT_0",
+                        TRUE~id)) #make the WT tag match the ct matrix
+
+drugs = as.character(unique(samples$drug))
+
+cts2 = readRDS(here("Data", "Sequencing", "counts", "norm_counts.rds"))
+#omit the samples we didn't sequence
+sequenced_samples = gsub("\\.", "_",
+                         toupper(unique(cts2$sample_id)))
+samples = samples %>%
+  filter(id %in% sequenced_samples) %>%
+  mutate(id2 = tolower(gsub("_", "\\.", id)))
+
+
+#sample lists of top and bot response
+samples_e = readRDS(here("Data", "Collateral Screens",
+                       paste0("all_drugs_exp-reps-only_seq_list_", round(threshold, 3), ".rds"))) %>%
+  mutate(id = case_when(substr(id, start=1, stop=2)=="WT" ~ "WT_0",
+                        TRUE~id)) #make the WT tag match the ct matrix
+
+drugs = as.character(unique(samples_e$drug))
+
+samples_e = samples_e %>%
+  filter(id %in% sequenced_samples) %>%
+  mutate(id2 = tolower(gsub("_", "\\.", id)))
+
+
+rm(sequenced_samples, drugs)
+```
+
+# Helper function
+
+```{r}
+#rm variables from testing
+# rm(cvfits, expr, en_cts, fit, gene_subset, perf, pred, samp_subset, cts_subset,
+#    sample_data, sig, cur_drug, xTest, xTrain, alpha.best, alphas, auc, best,
+#    c_min, cliff_d, en_samp,folds, g, i, k, Kmax, Kouter, lambda.best, n_genes,
+#    p_vals, res_samp, rows, samp_names, sens_samp, test_idx, train_idx,
+#    yTest, yTrain, make_folds, strat_folds)
+
+trim_sig = function(cur_drug, sig, sample_data, expr, sig_type = c("up", "down")){
+  #####################################################################
+  #subset the data needed
+  samp_subset = sample_data %>%
+    filter(drug == cur_drug) #bot is sens, top is res
+  cts_subset = expr %>%
+      filter(sample_id %in% unique(samp_subset$id2),
+             gene_symbol %in% sig) 
+      n_genes = length(sig)
+  
+  #differentiate samples by group
+  sens_samp = unique(samp_subset %>% filter(level=="bot") %>% select(id2))$id2
+  res_samp = unique(samp_subset %>% filter(level=="top") %>% select(id2))$id2
+  
+  cts_subset = cts_subset %>%
+    mutate(group = case_when(sample_id %in% sens_samp ~ "sensitive",
+                             sample_id %in% res_samp ~ "resistant"))
+  
+  #####################################################################
+  #T-test: compare individual genes by group
+  p_vals = vector()
+  alt = ifelse(sig_type=="up", "greater", "less")
+  for(g in 1:n_genes){
+    gene_subset = cts_subset %>% filter(gene_symbol==sig[g])
+      p_vals[g] = t.test(x=gene_subset%>%filter(group=="sensitive")%>%select(count),
+                      y=gene_subset%>%filter(group=="resistant")%>%select(count),
+                      alternative=alt, paired=F, var.equal=F, conf.level=0.95)$p.value
+      names(p_vals)[g] = sig[g]
+  }
+  #adjust p-vals for FDR using benjamini hochberg
+  # p_vals2 = p.adjust(p_vals, method="BH")
+  # trimmed_sig = names(which(p_vals2 <= 0.05))#keep only the genes that are significantly dif. bw the groups after correcting
+
+  #cut genes that dont make the cutoff; adjust alpha with bonferroni
+  trimmed_sig = names(which(p_vals <= 0.05/n_genes))
+  rm(g, gene_subset, p_vals, n_genes)
+  
+  #####################################################################
+  #Cliff's delta to further trim genes by comparing effect size
+  #Cliff’s δ is the probability that a randomly chosen value from group A exceeds one from group B, minus the reverse probability.
+  #If |δ| = 0.8, that probability is (δ + 1)/2 ≈ 0.9: 
+  #about 90% of all cross-pairs are in the expected direction, which represents a very strong separation.
+  if(length(trimmed_sig) > 3){ #3 is the min n to calculate cliff's delta
+    cliff_d = vector()
+    for(g in 1:length(trimmed_sig)){
+      gene_subset = cts_subset %>% filter(gene_symbol==trimmed_sig[g])
+      cliff_d[g] = cliff.delta((gene_subset%>%filter(group=="sensitive")%>%select(count))$count,
+                               (gene_subset%>%filter(group=="resistant")%>%select(count))$count)[[1]]
+      names(cliff_d)[g] = trimmed_sig[g]
+    }
+    #cut genes that dont make the cutoff
+    trimmed_sig = names(which(abs(cliff_d) > 0.8))
+    rm(cliff_d, gene_subset, g)
+    
+  }
+  
+  #####################################################################
+  #Elastic net regression to further refine
+  #run EN
+  if(length(trimmed_sig) > 10){ #only do this for sigs over 10 genes, arbitrary threshold
+    en_cts = as.matrix(pivot_wider(cts_subset %>% filter(gene_symbol %in% trimmed_sig),
+                         values_from = count,
+                         names_from = gene_symbol,
+                         id_cols=sample_id))
+    rows = en_cts[,1]
+    rownames(en_cts) = rows
+    en_cts = en_cts[,-1]
+    
+    samp_names = rows
+    en_samp = samp_subset %>%
+      mutate(group = case_when(level=="bot" ~ 1, #sensitive = 1
+                               TRUE~0)) %>%
+      select(id2, group) %>%
+      arrange(factor(id2, levels=samp_names))
+    en_samp = en_samp$group
+    
+    if(floor(min(table(en_samp)) / 2) > 2){
+      #outer loop, create folds
+      set.seed(323)
+      Kouter = 5
+      
+      #helper function to reduce # folds if there arent enough samples
+      strat_folds = function(y, k) {
+        ## one randomised stratified split
+        f = numeric(length(y))
+        for (g in unique(y)) {
+          idx = which(y == g)
+          f[idx] = sample(rep(seq_len(k), length.out = length(idx)))
+        }
+        f
+      }
+      make_folds = function(y, k, min_per_class = 2, max_iter = 1000) {
+        ## returns a vector of fold labels that meets the constraint
+        if (any(table(y) < min_per_class * k))
+          stop("Not enough samples to allocate ≥", min_per_class,
+               " from every class to each of ", k, " folds.")
+      
+        for (i in seq_len(max_iter)) {
+          f = strat_folds(y, k)
+          ok = all(sapply(seq_len(k), function(j)
+                           all(table(y[f == j]) >= min_per_class)))
+          if (ok) return(f)
+        }
+        stop("Couldn’t find a valid split after ", max_iter,
+             " attempts – try a smaller k.")
+      }
+      
+      c_min = min(table(en_samp))        # size of the rarer class
+      Kmax = floor(c_min / 2) #2 = minimum number per class
+      
+      if(Kmax < 1) stop("Need more samples – analysis impossible")
+      if(Kouter > Kmax) {
+        warning("Reducing Kouter from ", Kouter, " to ", Kmax,
+                " so every test fold has ≥", 2, " per class.")
+        Kouter = Kmax
+      }
+      folds = make_folds(en_samp, Kouter, min_per_class = 2)
+  
+      
+      #inner loop - tune alpha (mixing) and lambda (penatly)
+      alphas = seq(0.1, 0.9, by = 0.2)  # try several α
+      perf = vector("list", Kouter) #store the results
+      
+      for (k in 1:Kouter) {
+        print(k)
+        test_idx = which(folds == k)
+        train_idx = setdiff(seq_along(en_samp), test_idx)
+      
+        xTrain = en_cts[train_idx, ]
+        yTrain = en_samp[train_idx]
+        xTest  = en_cts[test_idx, ]
+        yTest  = en_samp[test_idx]
+      
+        # inner CV for each α
+        cvfits = lapply(alphas, function(a)
+          cv.glmnet(xTrain, yTrain,
+                    family = "binomial",
+                    alpha  = a, # mixing
+                    nfolds = length(yTrain), # inner CV folds
+                    type.measure = "auc"))
+      
+        ## pick the α–λ pair with best inner-CV AUC --------------------------
+        best = which.max(vapply(cvfits, function(f) max(f$cvm), numeric(1)))
+        fit  = cvfits[[best]]
+        alpha.best = alphas[best]
+        lambda.best = fit$lambda.min            # 1-SE rule: fit$lambda.1se
+      
+        # evaluate on the held-out outer fold
+        pred = predict(fit, xTest, s = lambda.best, type = "response")
+        auc = pROC::auc(yTest, pred)
+        perf[[k]] = list(auc = auc,
+                          alpha = alpha.best,
+                          lambda = lambda.best,
+                          genes  = rownames(coef(fit, s = lambda.best))[
+                                     which(coef(fit, s = lambda.best) != 0)])
+      }
+    #After the loop you have 5 independent AUCs (perf[[k]]$auc) and 5 gene lists.
+    # mean(sapply(perf, `[[`, "auc"))              # mean outer-CV AUC
+    # sd(  sapply(perf, `[[`, "auc"))              # ± SD
+  
+      # Select the final signature
+      ## 4. CHOOSE FINAL α–λ ( = panel size )
+      ## --------------------------------------------
+      
+      auc_vec = vapply(perf, `[[`, numeric(1), "auc")
+      alpha_vec = vapply(perf, `[[`, numeric(1), "alpha")
+      lambda_vec = vapply(perf, `[[`, numeric(1), "lambda")
+      size_vec = vapply(perf, function(z) length(z$genes), integer(1))
+      
+      # --- (A) “most-common hyper-parameters” ----------------------------
+      # alpha_final  = names(which.max(table(alpha_vec))) |> as.numeric()
+      # lambda_final = median(lambda_vec)      # lambdas are continuous: take median
+      
+      # --- (B) 1-SE / elbow rule  (optional) -----------------------------
+      best_auc      = max(auc_vec)
+      oneSE_target  = best_auc - sd(auc_vec)          # 1 SD ≈ 1 SE for 5 folds
+      cands         = which(auc_vec >= oneSE_target)
+      idx_elbow     = cands[ which.min(size_vec[cands]) ]
+      alpha_final   = alpha_vec[idx_elbow]
+      lambda_final  = lambda_vec[idx_elbow]
+      #  panel size you’ll get:
+      # expected_genes <- size_vec[idx_elbow]
+      
+      ## 5. REFIT ON THE FULL DATASET WITH CHOSEN α–λ
+      ## --------------------------------------------
+      fit.final = glmnet(en_cts, en_samp,
+                          family = "binomial",
+                          alpha  = alpha_final,
+                          lambda = lambda_final)
+      
+      # genes that remain in the locked-down signature
+      coef_dense = as.matrix(coef(fit.final, s = lambda_final))
+      beta       = coef_dense[, 1]                  # numeric
+      signature  = names(beta)[ beta != 0 &
+                                 names(beta) != "(Intercept)" ]
+      
+      ##  Performance you quote in the paper/report
+      mean_auc = mean(auc_vec)
+      sd_auc   = sd(auc_vec)
+         
+      trimmed_sig = signature
+
+      if(mean_auc < 0.7 & mean_auc > 0.3){
+        print(paste("WARNING: the", cur_drug, "sig has a poor AUC"))
+      }
+      
+    } else {
+      print("--skipping EN")
+    }
+  }
+
+
+
+  #####################################################################
+  #print results
+  if(length(trimmed_sig)==0){
+    print(paste("All genes trimmed from", cur_drug, "sig"))
+  } else {
+    print(paste(length(sig)-length(trimmed_sig),
+              "genes trimmed from", cur_drug, "sig (",
+              ((length(sig)-length(trimmed_sig))/length(sig))*100, "%)"))
+  }
+  
+  
+  return(trimmed_sig)
+}
+```
+
+
+# Trim Sigs (All Reps)
+
+up-regulated sigs
+
+```{r}
+trimmed_sigs = list()
+
+for(i in 1:length(int_sigs)){
+  trimmed_sigs[[i]] = trim_sig(cur_drug=names(int_sigs)[i],
+                               sig = int_sigs[[i]]$up,
+                               sample_data=samples,
+                               expr=cts2,
+                               sig_type="up")
+  names(trimmed_sigs)[i] = names(int_sigs)[i]
+}
+trimmed_sigs = purrr::compact(trimmed_sigs) #35 to 28
+saveRDS(trimmed_sigs, here("Data", "Sequencing", "trimmed_sigs.rds"))
+```
+
+```{r}
+trimmed_sigs = readRDS(here("Data", "Sequencing", "trimmed_sigs.rds"))
+```
+
+down-regulated sigs
+
+```{r}
+trimmed_sigs_down = list()
+
+for(i in 1:length(int_sigs)){
+  if(length(int_sigs[[i]])>1){
+    trimmed_sigs_down[[i]] = trim_sig(cur_drug=names(int_sigs)[i],
+                               sig = int_sigs[[i]]$down,
+                               sample_data=samples,
+                               expr=cts2,
+                               sig_type="down")
+    names(trimmed_sigs_down)[i] = names(int_sigs)[i]
+  }
+}
+
+trimmed_sigs_down = purrr::compact(trimmed_sigs_down) #32 to 23
+
+saveRDS(trimmed_sigs_down, here("Data", "Sequencing", "trimmed_sigs_down.rds"))
+```
+
+```{r}
+trimmed_sigs_down = readRDS(here("Data", "Sequencing", "trimmed_sigs_down.rds"))
+```
+
+
+
+# Trim Sigs (Exp Reps)
+
+```{r}
+trimmed_sigs_e = list()
+
+for(i in 1:length(int_sigs_e)){
+  trimmed_sigs_e[[i]] = trim_sig(cur_drug=names(int_sigs_e)[i],
+                               sig = int_sigs_e[[i]]$up,
+                               sample_data=samples_e,
+                               expr=cts2)
+  names(trimmed_sigs_e)[i] = names(int_sigs_e)[i]
+}
+trimmed_lengths_e <- data.frame(drug = names(trimmed_sigs_e),
+                 length = lengths(trimmed_sigs_e))
+
+trimmed_sigs_e = purrr::compact(trimmed_sigs_e)
+saveRDS(trimmed_sigs_e, here("Data", "Sequencing", "trimmed_sigs_exp.rds"))
+```
+
+```{r}
+trimmed_sigs_e = readRDS(here("Data", "Sequencing", "trimmed_sigs_exp.rds"))
+```
+
+down-regulated sigs
+```{r}
+trimmed_sigs_e_down = list()
+
+for(i in 1:length(int_sigs_e)){
+  if(length(int_sigs_e[[i]])>1){
+    trimmed_sigs_e_down[[i]] = trim_sig(cur_drug=names(int_sigs_e)[i],
+                               sig = int_sigs_e[[i]]$down,
+                               sample_data=samples,
+                               expr=cts2,
+                               sig_type="down")
+    names(trimmed_sigs_e_down)[i] = names(int_sigs_e)[i]
+  }
+}
+
+trimmed_sigs_e_down = purrr::compact(trimmed_sigs_e_down) #32 to 23
+
+saveRDS(trimmed_sigs_e_down, here("Data", "Sequencing", "trimmed_sigs_down_exp.rds"))
+```
+
+```{r}
+trimmed_sigs_e_down = readRDS(here("Data", "Sequencing", "trimmed_sigs_down_exp.rds"))
+```
+
+# Plots
+
+## Signature Length Comparisons (up)
+
+```{r}
+#original sig lengths
+sig_lengths = data.frame(
+  drug   = names(int_sigs),
+  og_length = sapply(int_sigs, function(x) length(x[["up"]]))
+)
+
+#trimmed lengths
+trimmed_lengths = data.frame(drug = names(trimmed_sigs),
+                 trimmed_length = lengths(trimmed_sigs))
+
+trimmed_lengths = full_join(sig_lengths, trimmed_lengths, by="drug")
+trimmed_lengths = pivot_longer(trimmed_lengths,
+                               cols=c("og_length", "trimmed_length"),
+                               values_to = "n",
+                               names_to = "type")
+rm(sig_length)
+
+all_plot = (ggplot(trimmed_lengths %>% filter(type=="og_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Original Signature Lengths",
+        subtitle="Extracted from All Reps, Up in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes")) /
+(ggplot(na.omit(trimmed_lengths) %>% filter(type=="trimmed_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Trimmed Signature Lengths",
+        subtitle="Extracted from All Reps, Up in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes"))
+```
+
+```{r}
+#original sig lengths
+sig_lengths = data.frame(
+  drug   = names(int_sigs_e),
+  og_length = sapply(int_sigs_e, function(x) length(x[["up"]]))
+)
+
+#trimmed lengths
+trimmed_lengths_e = data.frame(drug = names(trimmed_sigs_e),
+                 trimmed_length = lengths(trimmed_sigs_e))
+
+trimmed_lengths_e = full_join(sig_lengths, trimmed_lengths_e, by="drug")
+trimmed_lengths_e = pivot_longer(trimmed_lengths_e,
+                               cols=c("og_length", "trimmed_length"),
+                               values_to = "n",
+                               names_to = "type")
+rm(sig_length)
+
+exp_plot = (ggplot(trimmed_lengths_e %>% filter(type=="og_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Original Signature Lengths",
+        subtitle="Extracted from Exp Reps, Up in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes")) /
+(ggplot(na.omit(trimmed_lengths_e) %>% filter(type=="trimmed_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Trimmed Signature Lengths",
+        subtitle="Extracted from Exp Reps, Up in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes"))
+```
+
+```{r}
+all_plot
+# ggsave(here("Figures", "Signatures", "trimmed sigs", "allreps_length.png"),
+#        width=8, height=6)
+
+exp_plot
+# ggsave(here("Figures", "Signatures", "trimmed sigs", "expreps_length.png"),
+#        width=8, height=6)
+
+(all_plot) | (exp_plot)
+ggsave(here("Figures", "Signatures", "trimmed sigs", "sig_length_up.png"),
+       width=18, height=12)
+```
+
+## Signature Length Comparisons (down)
+
+```{r}
+#original sig lengths
+sig_lengths = data.frame(
+  drug   = names(int_sigs),
+  og_length = sapply(int_sigs, function(x) length(x[["down"]]))
+)
+
+#trimmed lengths
+trimmed_lengths = data.frame(drug = names(trimmed_sigs_down),
+                 trimmed_length = lengths(trimmed_sigs_down))
+
+trimmed_lengths = full_join(sig_lengths, trimmed_lengths, by="drug")
+trimmed_lengths = pivot_longer(trimmed_lengths,
+                               cols=c("og_length", "trimmed_length"),
+                               values_to = "n",
+                               names_to = "type")
+rm(sig_length)
+
+all_plot = (ggplot(trimmed_lengths %>% filter(type=="og_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Original Signature Lengths",
+        subtitle="Extracted from All Reps, Down in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes")) /
+(ggplot(na.omit(trimmed_lengths) %>% filter(type=="trimmed_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Trimmed Signature Lengths",
+        subtitle="Extracted from All Reps, Down in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes"))
+```
+
+```{r}
+#original sig lengths
+sig_lengths = data.frame(
+  drug   = names(int_sigs_e),
+  og_length = sapply(int_sigs_e, function(x) length(x[["down"]]))
+)
+
+#trimmed lengths
+trimmed_lengths_e = data.frame(drug = names(trimmed_sigs_e_down),
+                 trimmed_length = lengths(trimmed_sigs_e_down))
+
+trimmed_lengths_e = full_join(sig_lengths, trimmed_lengths_e, by="drug")
+trimmed_lengths_e = pivot_longer(trimmed_lengths_e,
+                               cols=c("og_length", "trimmed_length"),
+                               values_to = "n",
+                               names_to = "type")
+rm(sig_length)
+
+exp_plot = (ggplot(trimmed_lengths_e %>% filter(type=="og_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Original Signature Lengths",
+        subtitle="Extracted from Exp Reps, Down in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes")) /
+(ggplot(na.omit(trimmed_lengths_e) %>% filter(type=="trimmed_length"),
+       aes(x=factor(n, ordered=TRUE), #x axis is discrete
+                        fill=n)) + #color scale is continuous
+  geom_bar() +
+   theme(axis.text.x = element_text(angle=45, hjust=1, vjust=1),
+         text=element_text(size=18), axis.text = element_text(size=20)) +
+   labs(title="Trimmed Signature Lengths",
+        subtitle="Extracted from Exp Reps, Down in Sensitive",
+        x="Sig Length (discrete scale)",
+        fill="# Genes"))
+```
+
+```{r}
+all_plot
+# ggsave(here("Figures", "Signatures", "trimmed sigs", "allreps_down_length.png"),
+#        width=8, height=6)
+
+exp_plot
+# ggsave(here("Figures", "Signatures", "trimmed sigs", "expreps_down_length.png"),
+#        width=8, height=6)
+
+(all_plot) | (exp_plot)
+ggsave(here("Figures", "Signatures", "trimmed sigs", "sig_length_down.png"),
+       width=18, height=12)
+```
+
+
+## Signature Expression
+
+helper
+
+```{r}
+plot_expr = function(expr, sig, samples_df, type){
+  cts_norm = expr
+  #set annotation colors
+  ann_colors = list(`Response Level` = c("Res" = "#bc4749", 
+                                         "Sens" = "#118ab2"))
+  row_ann_cols = list(SigType = c("Up" = "#40916c",
+                                   "Down" = "#7d82b8"))
+  full_ann_cols = c(ann_colors, row_ann_cols) 
+  color_scale = colorRampPalette(colors=c("#005f73", "#0a9396", "#94d2bd",  "white",
+                                           "#e9d8a6", "#ee9b00", "#bb3e03", "#ae2012"),
+                                  interpolate="linear")(100)
+  
+  for(d in 1:length(sig)){
+    #subset sample metadata
+    plot_drug = names(sig)[d]
+    plot_samp = samples_df %>%
+      filter(drug==plot_drug)
+    
+    print(paste("Prepping data for", plot_drug))
+    
+    if(length(sig[[plot_drug]]) == 2){
+      #subset the quantile normalized expr values
+      ##UP
+      if(length(sig[[plot_drug]]$up)>1){
+          plot_exp1 = (as.data.frame(cts_norm[c(sig[[plot_drug]]$up), c(plot_samp$id2)]))
+      } else if (length(sig[[plot_drug]]$up)<=1){
+          plot_exp1 = as.data.frame(t(cts_norm[c(sig[[plot_drug]]$up), c(plot_samp$id2)]))
+          rownames(plot_exp1) = sig[[plot_drug]]$up
+      }
+      ##DOWN
+      if(length(sig[[plot_drug]]$down)>1){
+          plot_exp2 = (as.data.frame(cts_norm[c(sig[[plot_drug]]$down), c(plot_samp$id2)]))
+      } else if (length(sig[[plot_drug]]$down)<=1){
+          plot_exp2 = as.data.frame(t(cts_norm[c(sig[[plot_drug]]$down), c(plot_samp$id2)]))
+          rownames(plot_exp2) = sig[[plot_drug]]$down
+      }
+      plot_exp = rbind(plot_exp1, plot_exp2)
+    
+      
+      #sample annotation df for the heatmap (res or sensitive)
+      col_ann = plot_samp %>% select(id2, level)
+      rownames(col_ann) = col_ann$id2
+      col_ann = col_ann %>% select(level)
+      colnames(col_ann) = "Response Level"
+      col_ann = col_ann %>%
+        mutate(`Response Level` = case_when(`Response Level`=="top" ~ "Res",
+                                            `Response Level`=="bot" ~ "Sens"))
+      #gene set annotation (up sig or down sig)
+      row_ann = data.frame(SigType = c(rep("Up", length(sig[[plot_drug]]$up)),
+                           rep("Down", length(sig[[plot_drug]]$down))))
+      rownames(row_ann) <- rownames(plot_exp)
+    
+      print(paste("Plotting heatmap for", plot_drug))
+      #plot heatmap expression of sig genes
+      pheatmap(plot_exp,
+                 gaps_row = length(sig[[plot_drug]]$up),
+                 color = color_scale,
+                 annotation_colors = full_ann_cols,
+                 annotation_col = col_ann,
+                 annotation_row = row_ann,
+                 cluster_cols=F, cluster_rows=F,
+                 fontsize_row = 8,
+                 fontsize_col = 10,
+                 main=paste0("Expression Z-Score of ", plot_drug, " Sig Genes"),
+                 filename=here("Figures", "Signatures", "trimmed sigs", paste0(plot_drug, "_trimmed_", type, "_sig_norm_expr.png")),
+                 width=7, height=8
+                 )
+      
+      
+      ##SIG SCORES - UP ONLY
+      print(paste("Plotting sig scores for", plot_drug))
+      fmt_p <- function(p, alpha = 0.05, digits = 4, mark = "*") {
+        txt  <- formatC(p, digits = digits, format = "f")
+        flag <- ifelse(p <= alpha, mark, "")
+        paste0(txt, flag)
+      }
+      #calculate signature scores
+      scores = data.frame(apply(plot_exp1,2,median))
+      scores$id2 = rownames(scores)
+      colnames(scores) = c("sig_score", "id2")
+      sig_score = merge(plot_samp, scores, by="id2")
+      rm(scores)
+      sig_score = sig_score %>%
+        mutate(level = case_when(level == "top" ~ "Most Resistant",
+                                 level == "bot" ~ "Most Sensitive"))
+    
+      #plot sig scores by responder level
+      p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                  y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                  alternative="two.sided")
+    
+      ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+        geom_violin(alpha=0.7) +
+        geom_boxplot(width=0.2) +
+        scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+        scale_color_manual(values=c("#bc4749", "#118ab2")) +
+        theme(legend.position="none",
+              axis.text=element_text(size=15),
+              axis.title = element_text(size=20),
+              plot.title=element_text(size=20),
+              plot.subtitle=element_text(size=15)) +
+        labs(title=paste0(plot_drug, " Signature Scores (Up Only)"),
+             subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+             y="Signature Score",
+             x="Response Level")
+    
+      ggsave(here("Figures", "Signatures", "trimmed sigs", paste0(plot_drug,"_trimmed_", type, "_up_sig_score.png")),
+             height=6, width=6)
+      
+      ##SIG SCORES - UP AND DOWN
+      scores = data.frame(up_score = apply(plot_exp1,2,median),
+                          dn_score = apply(plot_exp2,2,median)) %>%
+        mutate(score = up_score - dn_score) %>%
+        select(score)
+      scores$id2 = rownames(scores)
+      colnames(scores) = c("sig_score", "id2")
+      sig_score = merge(plot_samp, scores, by="id2")
+      rm(scores)
+      sig_score = sig_score %>%
+        mutate(level = case_when(level == "top" ~ "Most Resistant",
+                                 level == "bot" ~ "Most Sensitive"))
+    
+      #plot sig scores by responder level
+      p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                  y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                  alternative="two.sided")
+    
+      ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+        geom_violin(alpha=0.7) +
+        geom_boxplot(width=0.2) +
+        scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+        scale_color_manual(values=c("#bc4749", "#118ab2")) +
+        theme(legend.position="none",
+              axis.text=element_text(size=15),
+              axis.title = element_text(size=20),
+              plot.title=element_text(size=20),
+              plot.subtitle=element_text(size=15)) +
+        labs(title=paste0(plot_drug, " Signature Scores (Up & Down)"),
+             subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+             y="Signature Score",
+             x="Response Level")
+    
+      ggsave(here("Figures", "Signatures", "trimmed sigs", paste0(plot_drug,"_trimmed_", type,  "_updown_sig_score.png")),
+             height=6, width=6)
+      
+      
+    ## IF ONLY UPSIG EXISTS  
+    } else if (length(sig[[plot_drug]])==1 & length(sig[[plot_drug]]$up)>1){
+      #subset the quantile normalized expr values
+      ##UP
+      if(length(sig[[plot_drug]]$up)>1){
+          plot_exp = (as.data.frame(cts_norm[c(sig[[plot_drug]]$up), c(plot_samp$id2)]))
+      } else if (length(sig[[plot_drug]]$up)<=1){
+          plot_exp = as.data.frame(t(cts_norm[c(sig[[plot_drug]]$up), c(plot_samp$id2)]))
+          rownames(plot_exp) = sig[[plot_drug]]$up
+      }
+      
+      #sample annotation df for the heatmap (res or sensitive)
+      col_ann = plot_samp %>% select(id2, level)
+      rownames(col_ann) = col_ann$id2
+      col_ann = col_ann %>% select(level)
+      colnames(col_ann) = "Response Level"
+      col_ann = col_ann %>%
+        mutate(`Response Level` = case_when(`Response Level`=="top" ~ "Res",
+                                            `Response Level`=="bot" ~ "Sens"))
+      #gene set annotation (up sig or down sig)
+      row_ann = data.frame(SigType = c(rep("Up", length(sig[[plot_drug]]$up))))
+      rownames(row_ann) <- rownames(plot_exp)
+    
+     
+      #plot heatmap expression of sig genes
+      pheatmap(plot_exp,
+                 gaps_row = length(sig[[plot_drug]]$up),
+                 color = color_scale,
+                 annotation_colors = full_ann_cols,
+                 annotation_col = col_ann,
+                 annotation_row = row_ann,
+                 cluster_cols=F, cluster_rows=F,
+                 fontsize_row = 8,
+                 fontsize_col = 10,
+                 main=paste0("Expression Z-Score of ", plot_drug, " Sig Genes"),
+                 filename=here("Figures", "Signatures", "trimmed sigs", paste0(plot_drug,"_trimmed_", type,  "_sig_norm_expr.png")),
+                 width=7, height=8
+                 )
+      
+      
+      ##SIG SCORES - UP ONLY
+      fmt_p <- function(p, alpha = 0.05, digits = 4, mark = "*") {
+        txt  <- formatC(p, digits = digits, format = "f")
+        flag <- ifelse(p <= alpha, mark, "")
+        paste0(txt, flag)
+      }
+      #calculate signature scores
+      scores = data.frame(apply(plot_exp,2,median))
+      scores$id2 = rownames(scores)
+      colnames(scores) = c("sig_score", "id2")
+      sig_score = merge(plot_samp, scores, by="id2")
+      rm(scores)
+      sig_score = sig_score %>%
+        mutate(level = case_when(level == "top" ~ "Most Resistant",
+                                 level == "bot" ~ "Most Sensitive"))
+    
+      #plot sig scores by responder level
+      p=wilcox.test(x=as.vector(sig_score%>%filter(level=="Most Resistant")%>%select(sig_score))$sig_score,
+                  y=as.vector(sig_score%>%filter(level=="Most Sensitive")%>%select(sig_score))$sig_score,
+                  alternative="two.sided")
+    
+      ggplot(sig_score, aes(x=level, y=sig_score, fill=level, col=level)) +
+        geom_violin(alpha=0.7) +
+        geom_boxplot(width=0.2) +
+        scale_fill_manual(values=c("#e63946", "#00b4d8")) +
+        scale_color_manual(values=c("#bc4749", "#118ab2")) +
+        theme(legend.position="none",
+              axis.text=element_text(size=15),
+              axis.title = element_text(size=20),
+              plot.title=element_text(size=20),
+              plot.subtitle=element_text(size=15)) +
+        labs(title=paste0(plot_drug, " Signature Scores (Up Only)"),
+             subtitle = paste0("Wilcoxon p=", fmt_p(p$p.value)),
+             y="Signature Score",
+             x="Response Level")
+    
+      ggsave(here("Figures", "Signatures", "trimmed sigs", paste0(plot_drug,"_trimmed_", type,  "_up_sig_score.png")),
+             height=6, width=6)
+    }
+  }
+}
+```
+
+
+```{r}
+#merge the up and down lists
+trimmed_all=list()
+for(i in 1:length(trimmed_sigs)){
+  cur_drug = names(trimmed_sigs)[i]
+  if(names(trimmed_sigs)[i] %in% names(trimmed_sigs_down)){
+    trimmed_all[[i]] = list(up = trimmed_sigs[[cur_drug]],
+                          down = trimmed_sigs_down[[cur_drug]])
+    names(trimmed_all)[i] = names(trimmed_sigs)[i]
+  } else {
+    trimmed_all[[i]] = list(up = trimmed_sigs[[i]])
+    names(trimmed_all)[i] = names(trimmed_sigs)[i]
+  }
+}
+trimmed_e_all=list()
+for(i in 1:length(trimmed_sigs_e)){
+  cur_drug = names(trimmed_sigs_e)[i]
+  if(names(trimmed_sigs_e)[i] %in% names(trimmed_sigs_e_down)){
+    trimmed_e_all[[i]] = list(up = trimmed_sigs_e[[cur_drug]],
+                          down = trimmed_sigs_e_down[[cur_drug]])
+    names(trimmed_e_all)[i] = names(trimmed_sigs_e)[i]
+  } else {
+    trimmed_e_all[[i]] = list(up = trimmed_sigs_e[[i]])
+    names(trimmed_e_all)[i] = names(trimmed_sigs_e)[i]
+  }
+}
+
+saveRDS(trimmed_all, here("Data", "Sequencing", "trimmed_sigs_updown.rds"))
+saveRDS(trimmed_e_all, here("Data", "Sequencing", "trimmed_sigs_updown_exp.rds"))
+```
+
+
+```{r}
+#convert the quantile-normalized cts to z-scores
+cts2_mat = as.matrix(pivot_wider(cts2, #pivot back to a matrix
+                         id_cols = gene_symbol,
+                         names_from = sample_id,
+                         values_from = count))
+cts2_mat_rows = cts2_mat[,"gene_symbol"] #save the row an col names
+cts2_mat_cols = colnames(cts2_mat)
+cts2_mat = cts2_mat[,-1] #remove the genes as a column
+cts2_mat <- apply(cts2_mat, 2, as.numeric) #make the matrix numeric
+rownames(cts2_mat) <- cts2_mat_rows #put the row and col names back
+colnames(cts2_mat) <- cts2_mat_cols
+cts_norm = scale(cts2_mat, center=T) #convert to z-score
+
+plot_expr(sig = trimmed_all, 
+          type = "allreps",
+          expr = cts_norm,
+          samples_df = samples)
+plot_expr(sig = trimmed_e_all, 
+          type = "expreps",
+          expr = cts_norm,
+          samples_df = samples)
+```

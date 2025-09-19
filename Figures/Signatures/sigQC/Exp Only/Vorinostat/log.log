@@ -1,0 +1,22 @@
+LOG FILE CREATED: 2025-05-16 16:10:55.774422
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Expression and density graphs created successfully.
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Standardisation compared successfully.
+Error occurred in eval_stan_loc: Error in device(...): too many open devices
+
+Error when creating expression heatmaps for expr_norm Vorinostat: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Error occurred in make_radar_chart_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+2025-05-16 16:11:20.156066 Computing the Negative Control...DONE
+
+2025-05-16 16:15:23.064632 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+LOG FILE CREATED: 2025-05-16 16:15:23.068657

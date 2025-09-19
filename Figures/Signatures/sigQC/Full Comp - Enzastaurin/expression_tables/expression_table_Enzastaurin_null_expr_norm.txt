@@ -1,0 +1,4 @@
+Proportion_above_threshold	NA proportion
+MTCO1P42	0	0
+RNU6-792P	0	0
+LOC105370344	0	0

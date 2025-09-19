@@ -1,0 +1,5 @@
+"0","#30 Nov 2023
+manual = read_xlsx(here(""Data"", ""Hamilton Rhodamine Test"", ""lg_scale_sd"",
+                        ""RhodamineB_384w__lgscale_sd_manual.xlsx""))[c(50:65),-1]
+"
+"2","New names:"

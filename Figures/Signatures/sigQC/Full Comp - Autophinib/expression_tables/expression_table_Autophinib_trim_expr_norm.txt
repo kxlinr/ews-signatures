@@ -1,0 +1,6 @@
+Proportion_above_threshold	NA proportion
+ENPEP	1	0
+NEO1	1	0
+PRSS27	1	0
+SCAPER	1	0
+SEMA3F	1	0

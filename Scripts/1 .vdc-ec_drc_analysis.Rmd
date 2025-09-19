@@ -1,0 +1,382 @@
+---
+title: "VDC-EC Drug Assay Analysis"
+author: "Kristi Lin-Rahardja"
+date: "2024-01-26"
+output: html_document
+---
+
+# Setup
+
+Load packages and additional functions.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r message=FALSE}
+library(here)
+library(readxl)
+library(openxlsx)
+library(patchwork)
+library(drc)
+library(tidyverse)
+
+conflicted::conflict_prefer("select", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+```
+
+```{r}
+source(here("Scripts", "hill_fit.R"))
+```
+
+# Load Data & Enter Info
+
+Process one 384-well plate at a time, and define which drug is being tested as well as which cycle the sample was on.
+
+```{r}
+drug_name = "VDC" #CHANGE HERE
+cycle = "vdc5" #CHANGE HERE
+cycle_num = 9 #CHANGE HERE
+```
+
+```{r}
+#the raw data should already have the positive ctrl (empty wells) subtracted from each value
+#outliers are also already addressed, replaced using the avg of other 2 reps
+data_raw = read_xlsx(here("Data", "Tx Responses",
+                          paste0(cycle_num, "_", cycle, "_", tolower(drug_name),"_da.xlsx"))
+                     )[c(40:55),-1]
+```
+
+
+# Define Helper Function
+
+This will reformat the data to separate by evolutionary replicate, and also normalize to the no-drug control.
+
+```{r}
+reformat_data = function(data, drug_name){
+  #list out the "concentrations" (proportion of Cmax)
+  conc = rep.int(0, 12)
+  x=1
+  for(i in 1:11){
+    conc[i] = x
+    x=x/3
+  }
+  conc=round(conc,13)
+  rm(x)
+  
+  if(cycle=="EC1"){
+    conc = conc[c(1,3,4,5,6,7,8,8,9,10,11,12)]
+  }
+  
+  #organize the data by evol. rep
+  data_by_er = list(er1 = data[c(1:3), c(1:12)],
+                 er2 = data[c(4:6), c(1:12)],
+                 er3 = data[c(7:9), c(1:12)],
+                 er4 = data[c(10:12), c(1:12)],
+                 er5 = data[c(13:15), c(1:12)],
+                 er6 = data[c(1:3), c(13:24)],
+                 er7 = data[c(4:6), c(13:24)],
+                 er8 = data[c(7:9), c(13:24)],
+                 er9 = data[c(10:12), c(13:24)],
+                 er10 = data[c(13:15), c(13:24)])
+  
+  #reformat and normalize
+  for(i in 1:10){
+    #subset data
+    temp = data_by_er[[i]]
+    
+    #add concentrations
+    if(i <= 5){ #left side of the plate, R1-5
+      temp = as.data.frame(cbind(t(temp), conc))
+      colnames(temp) = c("V1", "V2", "V3", "dose")
+    } else if(i > 5 & i <= 10){ #right side, R6-10
+      temp = as.data.frame(cbind(t(temp), rev(conc)))
+      colnames(temp) = c("V1", "V2", "V3", "dose")
+    }
+    
+    #reformat
+    temp = pivot_longer(temp, cols=c("V1", "V2", "V3"),
+                      values_to="value",
+                      names_to="rep")
+    temp$er = names(data_by_er)[i]
+    class(temp$dose) = "numeric"
+    class(temp$value) = "numeric"
+    
+    #convert negative numbers into 0
+    temp[which(temp$value<0), "value"] = 0
+    
+    #normalize by the 0 drug (negative ctrl, set the 100% surv)
+    ctrl_av = colMeans(temp %>% filter(dose==0) %>% select(value)) 
+    
+    temp = temp %>%
+      mutate(pct_surv = value/ctrl_av,
+             drug=drug_name,
+             unit="prop_cmax") %>%
+      select(er, drug, dose, unit, rep, pct_surv)
+    
+    #replace the df in the list with the reformatted/normalized one
+    data_by_er[[i]] = temp
+  }
+  
+  #combine all df's in the list into one
+  # data_labeled = do.call("rbind", data_by_er)
+  # data_labeled$er = factor(data_labeled$er,
+  #                          levels=c("er1", "er2", "er3", "er4", "er5",
+  #                                   "er6", "er7", "er8", "er9", "er10"),
+  #                          ordered=TRUE)
+  # 
+  return(data_by_er)
+}
+```
+
+# Reformat Data
+
+Run the function we defined above.
+
+```{r}
+data = reformat_data(data_raw, drug_name)
+
+if(as.numeric(cycle_num) > 10){ #remove the ctrl reps from post-tx data
+  data = data[c(1:7)]
+}
+```
+
+# Process Data
+
+Calcuate EC50 & IC50 for each evolutionary replicate. The `find_ec50` function defined in `hill_fit.R` will also plot the dose response curve for each replicate.
+
+```{r}
+#initialize a list to store results in
+ec50_list = list()
+
+#run the function for each evol rep
+for(i in 1:length(data)){
+  print(i)
+  ec50_list[[i]] = find_ec50(data=na.omit(data[[i]]),
+                              cycle=cycle,
+                              er=names(data)[i],
+                              drug=drug_name,
+                              n_reps=3,
+                              conc_unit=unique(data[[i]]$unit))
+  names(ec50_list)[i] = names(data)[i]
+}
+ 
+#separate the results
+if(as.numeric(cycle_num) <= 10){
+  plots = list(er1 = ec50_list[[1]][[2]],
+               er2 = ec50_list[[2]][[2]],
+               er3 = ec50_list[[3]][[2]],
+               er4 = ec50_list[[4]][[2]],
+               er5 = ec50_list[[5]][[2]],
+               er6 = ec50_list[[6]][[2]],
+               er7 = ec50_list[[7]][[2]],
+               er8 = ec50_list[[8]][[2]],
+               er9 = ec50_list[[9]][[2]],
+               er10 = ec50_list[[10]][[2]]
+               )
+} else {
+  plots = list(er1 = ec50_list[[1]][[2]],
+               er2 = ec50_list[[2]][[2]],
+               er3 = ec50_list[[3]][[2]],
+               er4 = ec50_list[[4]][[2]],
+               er5 = ec50_list[[5]][[2]],
+               er6 = ec50_list[[6]][[2]],
+               er7 = ec50_list[[7]][[2]]
+               )
+}
+
+if(as.numeric(cycle_num) <= 10){
+  ec50_list = list(er1 = ec50_list[[1]][[1]],
+                   er2 = ec50_list[[2]][[1]],
+                   er3 = ec50_list[[3]][[1]],
+                   er4 = ec50_list[[4]][[1]],
+                   er5 = ec50_list[[5]][[1]],
+                   er6 = ec50_list[[6]][[1]],
+                   er7 = ec50_list[[7]][[1]],
+                   er8 = ec50_list[[8]][[1]],
+                   er9 = ec50_list[[9]][[1]],
+                   er10 = ec50_list[[10]][[1]]
+                   )
+} else {
+  ec50_list = list(er1 = ec50_list[[1]][[1]],
+                   er2 = ec50_list[[2]][[1]],
+                   er3 = ec50_list[[3]][[1]],
+                   er4 = ec50_list[[4]][[1]],
+                   er5 = ec50_list[[5]][[1]],
+                   er6 = ec50_list[[6]][[1]],
+                   er7 = ec50_list[[7]][[1]]
+                   )
+}
+```
+
+Reformat the list for saving.
+
+```{r}
+#turn into one df with everything in it
+ec50_df = do.call("rbind", ec50_list) %>%
+  mutate(drug=factor(drug),
+         cycle = factor(cycle),
+         er = factor(er, ordered=TRUE, 
+                     levels=c("er1", "er2", "er3", "er4", "er5",
+                              "er6", "er7" ,"er8", "er9", "er10")),
+         ec50 = as.numeric(ec50),
+         ic50 = as.numeric(ic50))
+
+#calculate the averages within each evol rep
+ec50_avgs = ec50_df %>%
+  group_by(er) %>%
+  summarise_at(vars(ec50, ic50), list(name = mean)) %>%
+  mutate(unit = unique(ec50_df$unit))
+colnames(ec50_avgs) = c("er", "ec50_avg", "ic50_avg", "unit")
+
+
+#the data here was messed up somehow from 0-drug ctrl and an additional 3 pts down. 
+#omitting the whole rep here bc we didnt have an appropriate negative ctrl to normalize to
+if(cycle=="VDC3"){ 
+  ec50_avgs[which(ec50_avgs$er=="er3"),c(2:3)] = NA
+  ec50_df[which(ec50_df$er=="er3"),c("ec50", "ic50")] = NA
+} else if(cycle=="VDC4"){ #omit this data too for the same reason
+  ec50_avgs[which(ec50_avgs$er=="er1"|ec50_avgs$er=="er4"),c(2:3)] = NA
+  ec50_df[which(ec50_df$er=="er1"|ec50_df$er=="er4"),c("ec50", "ic50")] = NA
+} else if(cycle=="VDC5"){
+  ec50_avgs[which(ec50_avgs$er=="er6"),c(2:3)] = NA
+  ec50_df[which(ec50_df$er=="er6"),c("ec50", "ic50")] = NA
+} else if(cycle=="pt1"){
+  ec50_avgs[which(ec50_avgs$er=="er6"),c(2:3)] = NA
+  ec50_df[which(ec50_df$er=="er6"),c("ec50", "ic50")] = NA
+}
+```
+
+Save the EC50s and IC50s.
+
+```{r}
+#save the individual and averaged results together in an excel file with two sheets
+save_data <- list('averages' = ec50_avgs, 'per_tech_rep' = ec50_df)
+write.xlsx(save_data, 
+           file = here("Data",
+                       "Tx Responses",
+                       paste0(cycle_num, "_", toupper(cycle), "_",tolower(drug_name), "-ic50s.xlsx")))
+```
+
+
+# Plot Combined Data
+
+Individual evolutionary replicates were already plotted when running `find_ec50`, here we will make a combined plot with all of them.
+
+```{r warning=FALSE}
+plots[[1]] + theme(legend.position="none", 
+                   axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER1") + 
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[2]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER2") + 
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[3]] + theme(legend.position="none",
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER3") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[4]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER4") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[5]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER5") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[6]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER6") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[7]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER7") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[8]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER8") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[9]] + theme(legend.position="none", 
+                     axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER9") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plots[[10]] + theme(legend.position="none", 
+                      axis.text.x = element_text(angle = 25, hjust=1)) + labs(title = "ER10") +
+  scale_y_continuous(limits=c(0,1.5)) +
+  plot_annotation(title=paste(cycle, drug_name, "Response by Evolutionary Replicate")) + plot_layout(nrow=2)
+
+# ggsave(here("Figures", "VDC-EC Response", cycle,
+#             paste0(tolower(cycle), "_", tolower(drug_name), "_perER_responses.png")),
+#        width=10, height=5)
+```
+
+Average the triplicates/technical reps for each evolutionary rep and plot them all together.
+
+```{r}
+data_df = do.call("rbind", data) %>%
+  mutate(er = factor(er, ordered=TRUE,
+                        levels=c("er1", "er2", "er3", "er4", "er5",
+                                 "er6", "er7", "er8", "er9", "er10")))
+
+if(cycle=="VDC3"){ #omit the bad rep
+  data_df = data_df %>% filter(er!="er3")
+}
+
+
+ggplot(data_df, aes(x=dose, y=pct_surv, col=er)) +
+    stat_summary(fun="mean", geom="point", size=2, alpha=0.9) +
+    stat_summary(fun="mean", geom="line", size=0.7, alpha=0.6) +
+    scale_x_continuous(trans="log2") +
+    # scale_y_continuous(limits=c(0,1)) +
+    scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+    labs(title=paste0(cycle, " Average ",
+                      drug_name, " Dose Response by Evolutionary Rep"))
+
+ggsave(here("Figures", "VDC-EC Response", cycle,
+            paste0(tolower(cycle), "_", tolower(drug_name), "_avg_responses.png")),
+       width=7, height=5)
+```
+
+
+
+
+# WT EC70 for dosing
+
+```{r}
+all_data = do.call(rbind, data)
+
+#define mean squared error of predicted vs actual survival; this function will be minimized by optim
+mse = function(params, doses, surv){ 
+  mean(((hill(x=doses, params))-surv)^2)
+}
+  
+drc_fit = drm(pct_surv~dose, curveid=er,
+              data=all_data,
+              fct=LL.4(names=c("b","c", "d", "e")))
+  
+params = c(b = rowMeans(drc_fit[["parmMat"]])[1],
+           c = rowMeans(drc_fit[["parmMat"]])[2],
+           d = rowMeans(drc_fit[["parmMat"]])[3],
+           f = rowMeans(drc_fit[["parmMat"]])[4])
+  
+#find true params for hill function
+opt_par = optim( #gradient descent ("sweep" kinda) through a bunch of params until mse minimized and then gives back the optimized params
+        fn=mse, 
+        par = params, 
+        doses = all_data$dose,
+        surv = all_data$pct_surv,
+        method="Nelder-Mead")
+    
+#define the params
+b=opt_par[["par"]][["b"]] #hill slope
+c=opt_par[["par"]][["c"]] #lower asymptot
+d=opt_par[["par"]][["d"]] #upper asymp
+f=opt_par[["par"]][["f"]] #ED50
+
+paste(round(b,3),round(c,3),round(d,3),round(f,3))
+paste(round(rowMeans(drc_fit[["parmMat"]])[1],3),
+           round(rowMeans(drc_fit[["parmMat"]])[2],3),
+           round(rowMeans(drc_fit[["parmMat"]])[3],3),
+           round(rowMeans(drc_fit[["parmMat"]])[4],3))
+#params between the hill fit and DRC pkg are extremely similar
+#any difference between calculated EC70 bw drc and by hand will be negligible anyway, so use DRC bc its easier
+tab = drc::ED(drc_fit, 70)
+mean(as.vector(tab[,1]))
+f #is EC50, do the values above make sense given this? yes
+
+#should be around 0.1109234
+f * (((y-d)/(c-0.7))^(1/b)) #ec50 is 0.09, doesnt make sense fro ec70 to be lower
+```
+

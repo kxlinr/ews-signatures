@@ -1,0 +1,957 @@
+---
+title: "VDC-EC Preliminary Drug Assay"
+author: "Kristi Lin-Rahardja"
+date: "2023-10-09"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen=999)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(drc)
+library(tidyverse)
+
+conflicted::conflict_prefer("select", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+```
+
+```{r}
+source(here("Scripts", "hill_fit.R"))
+```
+
+
+# Load Data
+
+first comparison, where dilution was done directly in a 384-well plate and then manually transferred to the cells
+
+```{r}
+raw_man = read_xlsx(here("Data", "0_WT_vdc_ec_manual.xlsx"))[c(34:49),c(2:25)]
+
+raw_ham = read_xlsx(here("Data", "0_WT_vdc_ec_hamilton.xlsx"))[c(34:49),c(2:25)]
+```
+
+second comparison with new method, where serial dilution is done in 3ml tubes and transferred directly to cell plate
+note, the bottom row in the manual run contains drug, but NOT in the hamilton run.
+
+```{r}
+raw_man2 = read_xlsx(here("Data", "0_WT_p37_ec_manual_3ml.xlsx"))[c(40:55),-1]
+
+raw_ham2 = read_xlsx(here("Data", "0_WT_p37_ec_hamilton_3ml.xlsx"))[c(40:55),-1]
+```
+
+full untreated plates
+```{r}
+newlot = read_xlsx(here("Data", "Green_KLR_platetest.xlsx"))[c(40:55),-1]
+oldlot = read_xlsx(here("Data", "Pink_KLR_platetest.xlsx"))[c(40:55),-1]
+```
+
+```{r}
+mirror = read_xlsx(here("Data", "mirror_dilution_test.xlsx"))[c(40:45),-1]
+mirror_rh = read_xlsx(here("Data", "mirror_dilution_test_rhodamine.xlsx"))[c(50:65),-1]
+```
+
+```{r}
+mir_ham_raw =  read_xlsx(here("Data", "mirror_dilution_drug_assay_hamilton.xlsx"))[c(40:55),-1]
+mir_man_raw =  read_xlsx(here("Data", "mirror_dilution_drug_assay_manual.xlsx"))[c(40:55),-1]
+```
+
+```{r}
+data_10cm = read_xlsx(here("Data", "10cm_drug_vdc_ec_drug_assay.xlsx"))
+```
+
+
+
+# first comparison
+
+## List concentrations
+
+Since they're drug combos with different concentrations of different drugs, we'll just label them as the fraction of the max conc on the plate and we can figure out exact concentrations later.
+
+```{r}
+conc = rep.int(0, 24)
+x=1
+for(i in 1:23){
+  conc[i] = x
+  x=x/2
+}
+conc=round(conc,13)
+rm(x)
+```
+
+## Reformat Data
+
+```{r}
+#relabel axes
+rownames(raw_man) = c("vdc_1","vdc_2","vdc_3","vdc_4","vdc_5",
+                      "ec_1","ec_2","ec_3","ec_4","ec_5",
+                      "vdcc_1","vdcc_2","vdcc_3","ecc_1","ecc_2","ecc_3")
+rownames(raw_ham) = c("vdc_1","vdc_2","vdc_3","vdc_4","vdc_5",
+                      "ec_1","ec_2","ec_3","ec_4","ec_5",
+                      "vdcc_1","vdcc_2","vdcc_3","ecc_1","ecc_2","ecc_3")
+
+colnames(raw_man) = conc
+colnames(raw_ham) = conc
+
+raw_man$sample = rownames(raw_man)
+raw_ham$sample = rownames(raw_ham)
+
+raw_man_long = pivot_longer(raw_man, cols=seq(1:24), 
+                   names_to = "conc", values_to="lumi") %>%
+  mutate(lumi = as.numeric(lumi)) %>%
+  separate(col=sample, into=c("drug", "rep"), sep="_")
+raw_ham_long = pivot_longer(raw_ham, cols=seq(1:24), 
+                   names_to = "conc", values_to="lumi") %>%
+  mutate(lumi = as.numeric(lumi)) %>%
+  separate(col=sample, into=c("drug", "rep"), sep="_")
+```
+
+
+## Normalize Data
+
+```{r neg_ctrl}
+vdc_man_neg = as.numeric(colMeans(raw_man_long%>%filter(conc=="1" & drug=="vdc")%>%select(lumi)))
+ec_man_neg = as.numeric(colMeans(raw_man_long%>%filter(conc=="1" & drug=="ec")%>%select(lumi)))
+vdcc_man_neg = as.numeric(colMeans(raw_man_long%>%filter(conc=="1" & drug=="vdcc")%>%select(lumi)))
+ecc_man_neg = as.numeric(colMeans(raw_man_long%>%filter(conc=="1" & drug=="ecc")%>%select(lumi)))
+
+vdc_ham_neg = as.numeric(colMeans(raw_ham_long%>%filter(conc=="1" & drug=="vdc")%>%select(lumi)))
+ec_ham_neg = as.numeric(colMeans(raw_ham_long%>%filter(conc=="1" & drug=="ec")%>%select(lumi)))
+vdcc_ham_neg = as.numeric(colMeans(raw_ham_long%>%filter(conc=="1" & drug=="vdcc")%>%select(lumi)))
+ecc_ham_neg = as.numeric(colMeans(raw_ham_long%>%filter(conc=="1" & drug=="ecc")%>%select(lumi)))
+```
+
+
+```{r pos_ctrl}
+vdc_man_pos = as.numeric(colMeans(raw_man_long%>%filter(conc=="0" & drug=="vdc")%>%select(lumi)))
+ec_man_pos = as.numeric(colMeans(raw_man_long%>%filter(conc=="0" & drug=="ec")%>%select(lumi)))
+vdcc_man_pos = as.numeric(colMeans(raw_man_long%>%filter(conc=="0" & drug=="vdcc")%>%select(lumi)))
+ecc_man_pos = as.numeric(colMeans(raw_man_long%>%filter(conc=="0" & drug=="ecc")%>%select(lumi)))
+
+vdc_ham_pos = as.numeric(colMeans(raw_ham_long%>%filter(conc=="0" & drug=="vdc")%>%select(lumi)))
+ec_ham_pos = as.numeric(colMeans(raw_ham_long%>%filter(conc=="0" & drug=="ec")%>%select(lumi)))
+vdcc_ham_pos = as.numeric(colMeans(raw_ham_long%>%filter(conc=="0" & drug=="vdcc")%>%select(lumi)))
+ecc_ham_pos = as.numeric(colMeans(raw_ham_long%>%filter(conc=="0" & drug=="ecc")%>%select(lumi)))
+```
+
+```{r}
+vdc_man_norm = raw_man_long %>%
+  filter(drug=="vdc") %>%
+  mutate(lumi_norm = (lumi-vdc_man_neg)/vdc_man_pos,
+         method="manual") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+vdcc_man_norm = raw_man_long %>%
+  filter(drug=="vdcc") %>%
+  mutate(lumi_norm = (lumi-vdcc_man_neg)/vdcc_man_pos,
+         method="manual") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+ec_man_norm = raw_man_long %>%
+  filter(drug=="ec") %>%
+  mutate(lumi_norm = (lumi-ec_man_neg)/ec_man_pos,
+         method="manual") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+ecc_man_norm = raw_man_long %>%
+  filter(drug=="ecc") %>%
+  mutate(lumi_norm = (lumi-ecc_man_neg)/ecc_man_pos,
+         method="manual") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+
+#combine the separated dfs
+norm_data = rbind(vdc_man_norm,vdcc_man_norm)
+norm_data = rbind(norm_data,ec_man_norm)
+norm_data = rbind(norm_data,ecc_man_norm)
+rm(vdc_man_norm,vdcc_man_norm,ec_man_norm,ecc_man_norm)
+
+
+vdc_ham_norm = raw_ham_long %>%
+  filter(drug=="vdc") %>%
+  mutate(lumi_norm = (lumi-vdc_ham_neg)/vdc_ham_pos,
+         method="hamilton") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+vdcc_ham_norm = raw_ham_long %>%
+  filter(drug=="vdcc") %>%
+  mutate(lumi_norm = (lumi-vdcc_ham_neg)/vdcc_ham_pos,
+         method="hamilton") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+ec_ham_norm = raw_ham_long %>%
+  filter(drug=="ec") %>%
+  mutate(lumi_norm = (lumi-ec_ham_neg)/ec_ham_pos,
+         method="hamilton") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+ecc_ham_norm = raw_ham_long %>%
+  filter(drug=="ecc") %>%
+  mutate(lumi_norm = (lumi-ecc_ham_neg)/ecc_ham_pos,
+         method="hamilton") %>%
+  mutate(lumi_norm = case_when(lumi_norm < 0 ~ 0,
+                               TRUE~lumi_norm))
+
+
+#combine the separated dfs
+norm_data = rbind(norm_data,vdc_ham_norm)
+norm_data = rbind(norm_data,vdcc_ham_norm)
+norm_data = rbind(norm_data,ec_ham_norm)
+norm_data = rbind(norm_data,ecc_ham_norm)
+rm(vdc_ham_norm,vdcc_ham_norm,ec_ham_norm,ecc_ham_norm)
+rm(vdc_man_pos, ec_man_pos, vdcc_man_pos, ecc_man_pos,
+   vdc_ham_pos, ec_ham_pos, vdcc_ham_pos, ecc_ham_pos,
+   vdc_man_neg, ec_man_neg, vdcc_man_neg, ecc_man_pneg,
+   vdc_ham_neg, ec_ham_neg, vdcc_ham_neg, ecc_ham_neg)
+
+norm_data = norm_data %>%
+  mutate(drug=factor(drug),
+         method=factor(method),
+         conc=as.numeric(conc))
+
+summary(norm_data)
+length(unique(norm_data$rep)) #should be 5
+length(unique(norm_data$conc)) #should be 24
+```
+
+
+
+## Plot dese bois
+
+Normalized data
+
+```{r}
+vdc=ggplot(norm_data %>% filter(drug=="vdc"), aes(x=conc, y=lumi_norm, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  # facet_wrap(~method) +
+  labs(title="VDC") +
+  theme(legend.position="none")
+
+ec=ggplot(norm_data %>% filter(drug=="ec"), aes(x=conc, y=lumi_norm, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="EC") +
+  theme(legend.position="none")
+
+vdc / ec
+ggsave(here("Plots", "vdc_ec_combo.png"),
+       width=10, height=10)
+```
+
+```{r}
+vdcc=ggplot(norm_data %>% filter(drug=="vdcc"), aes(x=conc, y=lumi_norm, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="VDC Control") +
+  theme(legend.position="none")
+
+ecc=ggplot(norm_data %>% filter(drug=="ecc"), aes(x=conc, y=lumi_norm, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="EC Control") +
+  theme(legend.position="none")
+
+vdcc / ecc
+ggsave(here("Plots", "vdc_ec_ctrl_combo.png"),
+       width=10, height=10)
+```
+
+Raw data
+
+```{r}
+vdc_r=ggplot(norm_data %>% filter(drug=="vdc"), aes(x=conc, y=lumi, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="VDC") +
+  theme(legend.position="none")
+
+ec_r=ggplot(norm_data %>% filter(drug=="ec"), aes(x=conc, y=lumi, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="EC") +
+  theme(legend.position="none")
+
+vdc_r / ec_r
+ggsave(here("Plots", "vdc_ec_combo_raw.png"),
+       width=10, height=10)
+```
+
+```{r}
+vdcc_r=ggplot(norm_data %>% filter(drug=="vdcc"), aes(x=conc, y=lumi, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="VDC Control") +
+  theme(legend.position="none")
+
+ecc_r=ggplot(norm_data %>% filter(drug=="ecc"), aes(x=conc, y=lumi, col=rep)) +
+  geom_point() +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~method) +
+  labs(title="EC Control") +
+  theme(legend.position="none")
+
+vdcc_r / ecc_r
+ggsave(here("Plots", "vdc_ec_ctrl_combo_raw.png"),
+       width=10, height=10)
+```
+
+
+## Calculate EC/IC50s
+
+Reformat the normalized data to be what we need for the `find_ec50` function. 
+data should be 5 columns:
+ drug (full drug name, lowercase)
+ dose (conc)
+ unit (unit of conc)
+ rep (curve ID)
+ pct_surv (read output in proportion (range 0-1))
+
+```{r}
+colnames(norm_data)[c(3,5)] = c("dose", "pct_surv")
+norm_data2 = norm_data %>%
+  mutate(unit="% of Cmax") %>%
+  mutate(rep=as.factor(rep)) %>%
+  # mutate(pct_surv = pct_surv*100) %>%
+  select(drug, dose, unit, rep, pct_surv, method)
+```
+
+
+```{r}
+vdc_conc = find_ec50(data = norm_data2%>%filter(drug=="vdc" & method=="manual"),
+                     drug = "VDC",
+                     n_reps = as.numeric(nrow(unique(norm_data%>%
+                                                       filter(drug=="vdc" & method=="manual")%>%
+                                                       select(rep)))))
+
+ec_conc = find_ec50(data = norm_data2%>%filter(drug=="ec" & method=="manual"),
+                     drug = "EC",
+                     n_reps = as.numeric(nrow(unique(norm_data%>%
+                                                       filter(drug=="ec" & method=="manual")%>%
+                                                       select(rep)))))
+```
+```{r}
+#conc in VDC EC50 - nelder-mead optim
+paste("V: ", 0.0333 * mean(as.numeric(vdc_conc[[1]]$ec50)), "nM")
+paste("D: ", 20 * mean(as.numeric(vdc_conc[[1]]$ec50)), "nM")
+paste("C: ", 0.607 * mean(as.numeric(vdc_conc[[1]]$ec50)), "mM")
+paste("---------------------------")
+paste("E: ", 79.34 * mean(as.numeric(ec_conc[[1]]$ec50)), "nM")
+paste("C: ", 1.706 * mean(as.numeric(ec_conc[[1]]$ec50)), "mM")
+```
+
+
+```{r}
+vdc_fit = drc::drm(pct_surv~dose, curveid=rep,
+                data=norm_data2%>%filter(drug=="vdc" & method=="manual"),
+                fct=LL.4(names=c("b","c", "d", "e")))
+vdc_prop = mean(drc::ED(vdc_fit, 50)[,1]) #EC50
+
+ec_fit = drc::drm(pct_surv~dose, curveid=rep,
+                data=norm_data2%>%filter(drug=="ec" & method=="manual"),
+                fct=LL.4(names=c("b","c", "d", "e")))
+ec_prop = mean(drc::ED(ec_fit, 50)[,1]) #EC50
+```
+```{r}
+#conc in VDC EC50 - drc
+paste("V: ", 0.0333 * vdc_prop, "nM")
+paste("D: ", 20 * vdc_prop, "nM")
+paste("C: ", 0.607 * vdc_prop, "mM")
+paste("---------------------------")
+paste("E: ", 79.34 * ec_prop, "nM")
+paste("C: ", 1.706 * ec_prop, "mM")
+
+```
+
+DRC and optim-calculated EC50s are very similar. Not exact, but very close.
+
+
+
+
+# Curve Sampling
+
+See how the resolution/fitted curves change if we had done a different fold dilution (greater than 2).
+
+```{r vdc}
+df = 3
+
+#make the vector of concentrations we will sample at
+conc = rep.int(0, 12)
+x=1
+for(i in 1:11){
+  conc[i] = x
+  x=x/df
+}
+conc=round(conc,13)
+rm(x)
+
+
+# Use the parameters (x_conc[[2]], 1=hill, 2=lower, 3=upper, 4=inflection) to find what the survival would be at these other concentrations.
+params_all = do.call(rbind, vdc_conc[[2]])
+params = colMeans(params_all)
+
+sampled_values = data.frame(conc=conc,
+                            values = hill(conc, params))
+
+#Plot what the curve would look like
+ggplot(sampled_values, aes(x=conc, y=values)) +
+  geom_point() + 
+  scale_x_continuous(trans="log2") +
+  labs(title=paste0(df, "-fold Dilution "))
+```
+
+if we do 3-fold, it only catches part of the slope (6 pts) and no upper asymptote. 
+We can lower the Cmax significantly or decrease slightly and do 5-fold, but that gives us only 4 pts.
+More points is more preferable, so I would go with 3-fold and decrease Cmax.
+
+We expect the curve to shift towards the right over time, so we shouldn't decrease it too far or we might eventually run out the window
+i think it'd make sense to *1/3 Cmax* and start the *3-fold dilution* from there.
+
+
+
+```{r ec}
+df = 3
+
+#make the vector of concentrations we will sample at
+conc = rep.int(0, 12)
+x=1
+for(i in 1:11){
+  conc[i] = x
+  x=x/df
+}
+conc=round(conc,13)
+rm(x)
+
+
+# Use the parameters (x_conc[[2]], 1=hill, 2=lower, 3=upper, 4=inflection) to find what the survival would be at these other concentrations.
+params_all = do.call(rbind, ec_conc[[2]])
+params = colMeans(params_all)
+
+sampled_values = data.frame(conc=conc,
+                            values = hill(conc, params))
+
+#Plot what the curve would look like
+ggplot(sampled_values, aes(x=conc, y=values)) +
+  geom_point() + 
+  scale_x_continuous(trans="log2") +
+  labs(title=paste0(df, "-fold Dilution "))
+```
+
+for EC, we can do *3-fold* and keep the *original Cmax*
+
+
+
+
+# Second comparison
+
+## reformat data
+
+```{r}
+reformat_3ml = function(data){
+  #list concentrations
+  conc_vec = rep.int(0, 12)
+  x=1
+  for(i in 1:11){
+    conc_vec[i] = x
+    x=x/3
+  }
+  conc_vec=round(conc_vec,13)
+  rm(x)
+  
+  data_ls = list(er1 = data[c(1:3), c(1:12)],
+                 er2 = data[c(4:6), c(1:12)],
+                 er3 = data[c(7:9), c(1:12)],
+                 er4 = data[c(10:12), c(1:12)],
+                 er5 = data[c(13:15), c(1:12)],
+                 er6 = data[c(1:3), c(13:24)],
+                 er7 = data[c(4:6), c(13:24)],
+                 er8 = data[c(7:9), c(13:24)],
+                 er9 = data[c(10:12), c(13:24)],
+                 er10 = data[c(3:15), c(13:24)])
+  
+  
+}
+```
+
+```{r}
+ctrls = rbind(vdc[16,], raw_ham2[16,])
+ctrls = rbind(ctrls, seq(1:24))
+ctrls = t(ctrls)
+colnames(ctrls) = c("vdc", "ec", "step")
+class(ctrls) = "numeric"
+ctrls = as.data.frame(ctrls)
+
+ggplot(ctrls, aes(x=step, y=vdc)) +
+  geom_point(col="blue") + #VDC run
+  geom_point(aes(y=ec), col="red") + #EC
+  labs(y="luminescence")
+```
+
+```{r}
+ctg = read_xlsx(here("Data", "notx_ctg.xlsx"))[c(40:55), -1]
+ctg = rbind(ctg, seq(1:24))
+ctg = t(ctg)
+class(ctg) = "numeric"
+ctg = as.data.frame(ctg)
+ctg2 = pivot_longer(ctg, cols=c(1:16), values_to="lumi",names_to="row")
+colnames(ctg2) = c("col", "row", "lumi")
+```
+
+```{r}
+ggplot(ctg2, aes(x=row, y=lumi, col=col)) +
+  geom_point()
+```
+
+```{r}
+raw_ham2 = rbind(raw_ham2, seq(1:24))
+raw_ham2_t = t(raw_ham2)
+class(raw_ham2_t) = "numeric"
+raw_ham2_t = as.data.frame(raw_ham2_t)
+raw_ham2_t = pivot_longer(raw_ham2_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(raw_ham2_t) = c("col", "row", "lumi")
+raw_ham2_t$plate = "ham"
+
+raw_man2 = rbind(raw_man2, seq(1:24))
+raw_man2_t = t(raw_man2)
+class(raw_man2_t) = "numeric"
+raw_man2_t = as.data.frame(raw_man2_t)
+raw_man2_t = pivot_longer(raw_man2_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(raw_man2_t) = c("col", "row", "lumi")
+raw_man2_t$plate = "man"
+
+comp = rbind(raw_man2_t, raw_ham2_t)
+comp$col = factor(comp$col, ordered=TRUE,
+                  levels=seq(1:24))
+comp$row = factor(comp$row, ordered=TRUE,
+                  levels=rev(c("V1", "V2", "V3", "V4",
+                           "V5", "V6", "V7", "V8",
+                           "V9", "V10", "V11", "V12",
+                           "V13", "V14", "V15", "V16")))
+summary(comp)
+
+ggplot(comp%>%filter(plate !="vdc"), aes(x=col, y=row, col=lumi)) +
+  geom_point(size=7, shape=15) +
+  scale_colour_gradientn(colours = c("black", "gray", "#780000", "#ffbe0b")) +
+  facet_wrap(~plate)
+
+ggsave(here("Plots", "3mL_EC_comparison_heatmap.png"),
+       width=10, height=4)
+```
+
+
+```{r}
+ggplot(comp, aes(x=col, y=row, col=lumi)) +
+  geom_point(size=7, shape=15) +
+  scale_colour_gradientn(colours = c("black", "gray", "#780000", "#ffbe0b")) +
+  facet_wrap(~plate)
+
+ggsave(here("Plots", "3mL_EC_VDC_comparison_heatmap.png"),
+       width=12, height=4)
+```
+
+```{r}
+vdc_t = rbind(vdc, seq(1:24))
+vdc_t = t(vdc_t)
+class(vdc_t) = "numeric"
+vdc_t = as.data.frame(vdc_t)
+vdc_t = pivot_longer(vdc_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(vdc_t) = c("col", "row", "lumi")
+vdc_t$plate = "vdc"
+
+comp = rbind(comp, vdc_t)
+```
+
+
+
+```{r}
+#normalize
+ham = raw_ham2[-17,]
+man=raw_man2[-17,]
+n = ham[16,]
+ham = ham %>% mutate_all(as.numeric)
+man = man %>% mutate_all(as.numeric)
+for(i in 1:ncol(ham)){
+  ham[,i] = (ham[,i])/as.data.frame(as.numeric(t(rep(n[i], nrow(ham)))))
+  man[,i] = (man[,i])/as.data.frame(as.numeric(t(rep(n[i], nrow(man)))))
+}
+
+
+#prep for plotting
+ham = rbind(ham, seq(1:24))
+ham_t = t(ham)
+class(ham_t) = "numeric"
+ham_t = as.data.frame(ham_t)
+ham_t = pivot_longer(ham_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(ham_t) = c("col", "row", "lumi")
+ham_t$plate = "ham"
+
+man = rbind(man, seq(1:24))
+man_t = t(man)
+class(man_t) = "numeric"
+man_t = as.data.frame(man_t)
+man_t = pivot_longer(man_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(man_t) = c("col", "row", "lumi")
+man_t$plate = "man"
+
+comp_norm = rbind(man_t, ham_t)
+comp_norm$col = factor(comp_norm$col, ordered=TRUE,
+                  levels=seq(1:24))
+comp_norm$row = factor(comp_norm$row, ordered=TRUE,
+                  levels=rev(c("V1", "V2", "V3", "V4",
+                           "V5", "V6", "V7", "V8",
+                           "V9", "V10", "V11", "V12",
+                           "V13", "V14", "V15", "V16")))
+summary(comp_norm)
+
+
+
+ggplot(comp_norm, aes(x=col, y=row, col=lumi)) +
+  geom_point(size=7, shape=15) +
+  scale_colour_gradientn(colours = c("#780000", "#ffbe0b")) +
+  facet_wrap(~plate)
+
+ggsave(here("Plots", "3mL_EC_norm_comparison_heatmap.png"),
+       width=10, height=4)
+```
+
+
+difference bw ham and man
+
+```{r}
+dif = data.frame(matrix(nrow=16, ncol=24))
+raw_ham2 = raw_ham2 %>% mutate_all(as.numeric)
+raw_man2 = raw_man2 %>% mutate_all(as.numeric)
+
+for(row in 1:16){
+  for(col in 1:24){
+    dif[row, col] = raw_ham2[row,col] - raw_man2[row,col]
+  }
+}
+
+dif = rbind(dif, seq(1:24))
+dif_t = t(dif)
+class(dif_t) = "numeric"
+dif_t = as.data.frame(dif_t)
+dif_t = pivot_longer(dif_t, cols=c(1:16),
+                          values_to="difference", names_to="row")
+colnames(dif_t) = c("col", "row", "difference (h-m)")
+dif_t$col = factor(dif_t$col, ordered=TRUE,
+                  levels=seq(1:24))
+dif_t$row = factor(dif_t$row, ordered=TRUE,
+                  levels=rev(c("V1", "V2", "V3", "V4",
+                           "V5", "V6", "V7", "V8",
+                           "V9", "V10", "V11", "V12",
+                           "V13", "V14", "V15", "V16")))
+
+ggplot(dif_t, aes(x=col, y=row, col=`difference (h-m)`)) +
+  geom_point(size=7, shape=15) +
+  scale_colour_gradientn(colours = c("blue", "gray", "red"))
+ggsave(here("Plots", "3mL_EC_dif_heatmap.png"),
+       width=7, height=4)
+```
+
+heatmap of read for the full untreated plates
+
+```{r}
+newlot = rbind(newlot, seq(1:24))
+newlot_t = t(newlot)
+class(newlot_t) = "numeric"
+newlot_t = as.data.frame(newlot_t)
+newlot_t = pivot_longer(newlot_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(newlot_t) = c("col", "row", "lumi")
+newlot_t$plate = "new"
+
+oldlot = rbind(oldlot, seq(1:24))
+oldlot_t = t(oldlot)
+class(oldlot_t) = "numeric"
+oldlot_t = as.data.frame(oldlot_t)
+oldlot_t = pivot_longer(oldlot_t, cols=c(1:16),
+                          values_to="lumi", names_to="row")
+colnames(oldlot_t) = c("col", "row", "lumi")
+oldlot_t$plate = "old"
+
+comp_plate = rbind(newlot_t, oldlot_t)
+comp_plate$col = factor(comp_plate$col, ordered=TRUE,
+                  levels=seq(1:24))
+comp_plate$row = factor(comp_plate$row, ordered=TRUE,
+                  levels=rev(c("V1", "V2", "V3", "V4",
+                           "V5", "V6", "V7", "V8",
+                           "V9", "V10", "V11", "V12",
+                           "V13", "V14", "V15", "V16")))
+```
+```{r}
+ggplot(comp_plate, aes(x=col, y=row, col=lumi)) +
+  geom_point(size=7, shape=15) +
+  scale_colour_gradientn(colours = c("black", "lightpink")) +
+  facet_wrap(~plate)
+
+ggsave(here("Plots", "platetest_heatmap.png"),
+       width=10, height=4)
+```
+
+## mirror dilution test
+
+```{r}
+m1 = as.data.frame(t(rbind(mirror[,c(1:12)], seq(1:12))))
+m1 = (sapply(m1, as.numeric))
+m2 = as.data.frame(t(rbind(mirror[,c(13:24)], seq(from=12, to=1))))
+m2 = (sapply(m2, as.numeric))
+
+mirror = merge(m1, m2, by="V7")
+colnames(mirror) = c("dil_step",
+                     "r1", "r2", "r3", "r4", "r5", "r6",
+                     "r7", "r8", "r9", "r10", "r11", "r12")
+
+mirror_long = pivot_longer(mirror, 
+                           cols=c("r1", "r2", "r3", "r4", "r5", "r6",
+                                  "r7", "r8", "r9", "r10", "r11", "r12"),
+                           values_to="lumi", names_to="rep")
+mirror_long = mirror_long %>%
+  mutate(side = case_when(rep == "r1" | rep == "r2" | rep == "r3" | 
+                            rep == "r4" | rep == "r5" | rep == "r6" ~ "left",
+                          TRUE ~ "right"))
+```
+
+```{r}
+ggplot(mirror_long, aes(y=lumi, x=dil_step, col=side)) +
+  geom_point(size=3, alpha=0.5)
+```
+
+## mirror rhodamine test
+
+```{r}
+mr1 = as.data.frame(t(rbind(mirror_rh[,c(1:12)], seq(1:12))))
+mr1 = (sapply(mr1, as.numeric))
+mr1=data.frame(mr1)
+# mr1$side = rep("left", nrow(mr1))
+mr2 = as.data.frame(t(rbind(mirror_rh[,c(13:24)], seq(from=12, to=1))))
+mr2 = (sapply(mr2, as.numeric))
+mr2=data.frame(mr2)
+# mr2$side = rep("right", nrow(mr2))
+
+mirror_rh = merge(mr1, mr2, by=c("V17"))
+colnames(mirror_rh) = c("dil_step",
+                     "r1", "r2", "r3", "r4", "r5", "r6",
+                     "r7", "r8", "r9", "r10", "r11", "r12",
+                     "r13", "r14", "r15", "r16",
+                     "r17", "r18", "r19", "r20", "r21", "r22",
+                     "r23", "r24", "r25", "r26", "r27", "r28",
+                     "r29", "r30", "r31", "r32")
+
+mirror_rh_long = pivot_longer(mirror_rh, 
+                           cols=-c("dil_step"),
+                           values_to="fluor", names_to="rep")
+mirror_rh_long = mirror_rh_long %>%
+  mutate(side = case_when(rep == "r1" | rep == "r2" | rep == "r3" | 
+                            rep == "r4" | rep == "r5" | rep == "r6" |
+                            rep == "r7" | rep == "r8" | rep == "r9" | 
+                            rep == "r10" | rep == "r11" | rep == "r12" |
+                            rep == "r13" | rep == "r14" | rep == "r15" | 
+                            rep == "r16" ~ "left",
+                          TRUE ~ "right"))
+```
+
+```{r}
+ggplot(mirror_rh_long, aes(y=fluor, x=dil_step, col=side)) +
+  geom_point(size=3, alpha=0.5)
+```
+
+# mirror drug assays
+
+### reformat
+
+```{r}
+reformat_mirror = function(data){
+  #check the bottom row, just for reference -- no drug
+  bot_row = as.numeric(data[16,])
+  print(paste0("Bottom row range: (", range(bot_row)[1], ", ", range(bot_row)[2],
+        ") | SD: ", sd(bot_row)))
+  
+  #list out the "concentrations" (proportion of Cmax)
+  conc = rep.int(0, 12)
+  x=1
+  for(i in 1:11){
+    conc[i] = x
+    x=x/3
+  }
+  conc=round(conc,13)
+  rm(x)
+  
+  #organize the data by evol. rep
+  data_by_er = list(er1 = data[c(1:3), c(1:12)],
+                 er2 = data[c(4:6), c(1:12)],
+                 er3 = data[c(7:9), c(1:12)],
+                 er4 = data[c(10:12), c(1:12)],
+                 er5 = data[c(13:15), c(1:12)],
+                 er6 = data[c(1:3), c(13:24)],
+                 er7 = data[c(4:6), c(13:24)],
+                 er8 = data[c(7:9), c(13:24)],
+                 er9 = data[c(10:12), c(13:24)],
+                 er10 = data[c(13:15), c(13:24)])
+  
+  #reformat and normalize
+  for(i in 1:10){
+    #subset data
+    temp = data_by_er[[i]]
+    
+    #add concentrations
+    if(i <= 5){ #left side of the plate, R1-5
+      temp = as.data.frame(cbind(t(temp), conc))
+      colnames(temp) = c("V1", "V2", "V3", "conc")
+    } else if(i > 5 & i <= 10){ #right side, R6-10
+      temp = as.data.frame(cbind(t(temp), rev(conc)))
+      colnames(temp) = c("V1", "V2", "V3", "conc")
+    }
+    
+    #reformat
+    temp = pivot_longer(temp, cols=c("V1", "V2", "V3"),
+                      values_to="value",
+                      names_to="tech_rep")
+    temp$er = names(data_by_er)[i]
+    class(temp$conc) = "numeric"
+    class(temp$value) = "numeric"
+    
+    #normalize by 0 drug
+    p_av = colMeans(temp %>% filter(conc==0) %>% select(value)) 
+    
+    temp = temp %>%
+      mutate(value_norm = value/p_av)
+    
+    #replace the df in the list with the reformatted/normalized one
+    data_by_er[[i]] = temp
+  }
+  
+  #combine all df's in the list into one
+  data_labeled = do.call("rbind", data_by_er)
+  data_labeled$er = factor(data_labeled$er,
+                           levels=c("er1", "er2", "er3", "er4", "er5",
+                                    "er6", "er7", "er8", "er9", "er10"),
+                           ordered=TRUE)
+  
+  return(data_labeled)
+}
+```
+
+```{r}
+mir_ham = reformat_mirror(mir_ham_raw)
+mir_man = reformat_mirror(mir_man_raw)
+```
+
+### plot
+
+```{r}
+h = ggplot(mir_ham, aes(x=conc, y=value_norm, col=er)) +
+    stat_summary(fun="mean", geom="point") +
+    stat_summary(fun="mean", geom="line") +
+    scale_x_continuous(trans="log2") +
+    scale_y_continuous(limits=c(0,1.1)) +
+    scale_color_manual(values=c("red", "orange", "gold", "green", "blue",
+                                   "purple", "pink", "brown", "black", "darkgray")) +
+    labs(title="Hamilton")
+
+m = ggplot(mir_man, aes(x=conc, y=value_norm, col=er)) +
+    stat_summary(fun="mean", geom="point") +
+    stat_summary(fun="mean", geom="line") +
+    scale_x_continuous(trans="log2") +
+    scale_y_continuous(limits=c(0,1.1)) +
+    scale_color_manual(values=c("red", "orange", "gold", "green", "blue",
+                                   "purple", "pink", "brown", "black", "darkgray")) +
+    labs(title="Manual") +
+  theme(legend.position = "none")
+
+m+h
+ggsave(here("Plots", "inverted_da_man_v_ham.png"),
+       width=12, height=4)
+```
+
+
+```{r}
+by_er = ggplot(mir_man, aes(x=conc, y=value_norm)) +
+    stat_summary(fun="mean", geom="point") +
+    stat_summary(fun="mean", geom="line") +
+  
+    stat_summary(data=mir_ham, aes(y=value_norm),
+                 fun="mean", geom="point", col="blue") +
+    stat_summary(data=mir_ham, aes(y=value_norm),
+                 fun="mean", geom="line", col="blue") +
+  
+    scale_x_continuous(trans="log2") +
+    theme(legend.position = "none") +
+    facet_wrap(~er)
+
+by_er + plot_annotation(subtitle="Blue = Hamilton, Black = Manual")
+ggsave(here("Plots", "inverted_da_man_v_ham_by_er.png"),
+       width=10, height=6)
+```
+
+
+# 10cm combo drug assay
+
+```{r}
+summary(data_10cm)
+
+p_av = colMeans(data_10cm %>% 
+  filter(drug=="ec" & dose == 1) %>% #all cells killed
+  select(count))
+n_av = colMeans(data_10cm %>% 
+  filter(dose == 0) %>% #DMSO control
+  select(count))
+
+data_10cm[which(data_10cm$dose==0),"dose"] = 0.0001
+
+data_10cm = data_10cm %>%
+  mutate(drug = factor(drug),
+         tech_rep = factor(tech_rep,
+                           ordered=TRUE,
+                           levels=c(1,2,3)),
+         log3_dose = log(dose, base=3),
+         count_norm = ((count - p_av)/n_av)*100)
+```
+
+
+```{r}
+ggplot(data_10cm, aes(x=log3_dose, y=count_norm, col=tech_rep)) +
+  geom_point() +
+  geom_line() +
+  geom_hline(yintercept=30) +
+  scale_color_manual(values=c("red", "blue", "orchid")) +
+  theme(legend.position="none") +
+  labs(title="10cm Drug Assay") +
+  facet_wrap(~drug)
+
+ggsave(here("Plots", "10cm_vdc_ec_drug_assay.png"),
+       width=7, height=4)
+```
+

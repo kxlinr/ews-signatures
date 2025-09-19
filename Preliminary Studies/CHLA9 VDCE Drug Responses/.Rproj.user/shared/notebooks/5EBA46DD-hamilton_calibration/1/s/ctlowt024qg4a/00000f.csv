@@ -1,0 +1,5 @@
+"0","rm(dr_ham_raw, dr_man_raw, 
+   dr_ham_raw_long, dr_man_raw_long,
+   norm_data, conc, vec)
+"
+"2","Warning: object 'vec' not found"

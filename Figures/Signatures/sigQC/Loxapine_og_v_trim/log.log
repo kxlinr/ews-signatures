@@ -1,0 +1,66 @@
+LOG FILE CREATED: 2025-05-23 19:23:34.3845
+Error occurred in eval_var_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred in eval_expr_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred during the evaluation of compactness: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred in eval_stan_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error when creating expression heatmaps for expr_norm Original: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Error occurred in make_radar_chart_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+2025-05-23 19:23:34.431634 Computing the Negative Control...DONE
+
+2025-05-23 19:25:25.136742 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+2025-05-23 19:25:25.139479 Computing the Negative Control...DONE
+
+2025-05-23 19:27:17.457259 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+2025-05-23 19:27:17.45896 Computing the Negative Control...DONE
+
+2025-05-23 19:29:07.180809 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+2025-05-23 19:29:07.183142 Computing the Negative Control...DONE
+
+2025-05-23 19:30:57.237766 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+LOG FILE CREATED: 2025-05-23 19:30:57.239645
+Error occurred in eval_var_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred in eval_expr_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred during the evaluation of compactness: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error occurred in eval_stan_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+Error when creating expression heatmaps for expr_norm Original: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Error occurred in make_radar_chart_loc: Error in (function (filename = "Rplot%03d.png", width = 480, height = 480, : too many open devices
+
+2025-05-23 19:30:57.297924 Computing the Negative Control...DONE
+
+2025-05-23 19:32:46.191304 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+2025-05-23 19:32:46.193558 Computing the Negative Control...DONE
+
+2025-05-23 19:34:36.428527 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+2025-05-23 19:34:36.430171 Computing the Negative Control...DONE
+
+2025-05-23 19:36:29.939356 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+
+2025-05-23 19:36:29.941585 Computing the Negative Control...DONE
+
+2025-05-23 19:38:18.365162 Errors occurred during in sigQcNegativeControl: Error in grDevices::pdf(file = filePath, width = width): too many open devices
+

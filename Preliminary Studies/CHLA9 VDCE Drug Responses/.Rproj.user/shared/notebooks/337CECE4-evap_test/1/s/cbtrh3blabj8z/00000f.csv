@@ -1,0 +1,7 @@
+"0","#pc9 assays"
+"0","pc9_gef = read_xlsx(here(""Data"", ""pc9_gfp_gef_96w_d5.xlsx""))[c(34:41),-1]"
+"2","New names:"
+"0","pc9_vdc_ec = rev(read_xlsx(here(""Data"", ""pc9_gfp_vdc_ec_96w_d5.xlsx""))[c(34:41),-1])"
+"2","New names:"
+"0","pc9_mch_vdc_ec = read_xlsx(here(""Data"", ""pc9_egfr_mchry_vdc_ec_96w_d5.xlsx""))[c(40:47),-1]"
+"2","New names:"

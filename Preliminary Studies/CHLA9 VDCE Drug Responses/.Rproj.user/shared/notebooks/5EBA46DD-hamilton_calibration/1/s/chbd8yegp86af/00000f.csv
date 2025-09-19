@@ -1,0 +1,8 @@
+"0","dr_man_raw_long = pivot_longer(dr_man_raw, cols=seq(1:24), "
+"0","                   names_to = ""conc"", values_to=""lumi"") %>%"
+"0","  mutate(lumi = as.numeric(lumi)) %>%"
+"0","  separate(col=sample, into=c(""drug"", ""rep""), sep=""_"")"
+"0","dr_ham_raw_long = pivot_longer(dr_ham_raw, cols=seq(1:24), "
+"0","                   names_to = ""conc"", values_to=""lumi"") %>%"
+"0","  mutate(lumi = as.numeric(lumi)) %>%"
+"0","  separate(col=sample, into=c(""drug"", ""rep""), sep=""_"")"

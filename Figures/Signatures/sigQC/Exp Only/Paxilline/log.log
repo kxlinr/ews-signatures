@@ -1,0 +1,49 @@
+LOG FILE CREATED: 2025-05-16 15:16:34.374515
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Error occurred in eval_var_loc: Error in sys.function(n): not that many frames on the stack
+
+Error occurred in eval_expr_loc: Error in sys.function(n): not that many frames on the stack
+
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Standardisation compared successfully.
+Error when creating expression heatmaps for expr_norm Paxilline: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Radar chart made successfully.
+2025-05-16 15:16:41.968107 Computing the Negative Control...LOG FILE CREATED: 2025-05-16 15:21:18.801895
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Expression and density graphs created successfully.
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Standardisation compared successfully.
+Error when creating expression heatmaps for expr_norm Paxilline: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Radar chart made successfully.
+2025-05-16 15:21:27.820386 Computing the Negative Control...DONE
+DONE
+LOG FILE CREATED: 2025-05-16 15:25:48.617359
+Mean vs SD graphs created successfully.
+Mean vs SD tables written to file successfully.
+Expression and density graphs created successfully.
+Rank product not computed as there is only one dataset.
+Metrics compared successfully.
+Error occurred, likely due to inability to calculate PCA, because of missing values:  Error in loadNamespace(x): there is no package called ‘GSVA’
+
+Standardisation compared successfully.
+Error when creating expression heatmaps for expr_norm Paxilline: Error in loadNamespace(x): there is no package called ‘ComplexHeatmap’
+
+Error occurred in eval_struct_loc: Error in FUN(X[[i]], ...): object 'ans_hmap' not found
+
+Radar chart made successfully.
+2025-05-16 15:26:17.908334 Computing the Negative Control...DONE
+DONE

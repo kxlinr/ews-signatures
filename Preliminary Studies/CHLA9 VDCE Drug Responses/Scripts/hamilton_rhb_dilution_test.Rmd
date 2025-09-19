@@ -1,0 +1,1181 @@
+---
+title: "hamilton rhodamine test dilution"
+author: "Kristi Lin-Rahardja"
+date: "2023-09-29"
+output: html_document
+---
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(tidyverse)
+```
+
+
+# Load Data
+
+```{r}
+raw_data = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                          "hamilton_dilution_all_fluor.xlsx"),
+                     sheet="raw")
+norm_data = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                          "hamilton_dilution_all_fluor.xlsx"),
+                     sheet="norm")
+
+man1 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_manual1.xlsx"))[c(50:65),c(2:25)]
+man2 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_manual2.xlsx"))[c(50:65),c(2:25)]
+
+#hamilton run w changes made by maxi
+ham_disp_raw_data = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                                   "hamilton_384w_serialDilution_3_maxi.xlsx"))[c(50:65),]
+
+ham_mix_raw_data = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                                  "RhodamineB_384w_mix0_v_mix10.xlsx"))[c(50:65),]
+
+tyler_disp = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                                  "RhodamineB_384w_tyler_stop_disp_rate.xlsx"))[c(50:65),]
+
+
+#4x runs for variability
+run1 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_11-1_1.xlsx"))[c(50:65),c(1:25)]
+run2 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_11-1_2.xlsx"))[c(50:65),c(1:25)]
+run3 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_11-1_3.xlsx"))[c(50:65),c(1:25)]
+run4 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_11-1_4.xlsx"))[c(50:65),c(1:25)]
+
+# full 384w plate of tip changing each transfer
+##odd rows were transferred first, then even rows, then tip change for next column
+tip2 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_manual_full_tipchange.xlsx"))[c(50:65),c(1:25)]
+```
+
+
+
+# Helper Functions
+
+Reformat the data from wide to long and label plate replicates.
+
+```{r}
+reformat_data = function(data){
+  #make theoretical ODs/concentrations
+  x=1
+  vec=rep.int(0, 24)
+  for(i in 1:23){
+    vec[i] = x
+    x=x/2
+  }
+  
+  rep1 = data.frame(t(data[c(1:16), c(2:25)])) %>%
+    mutate(conc = vec)
+  # rep2 = data.frame(t(data[c(18:33), c(2:25)])) %>%
+  #   mutate(conc = vec)
+  # rep3 = data.frame(t(data[c(35:50), c(2:25)])) %>%
+  #   mutate(conc = vec)
+  # rep4 = data.frame(t(data[c(52:67), c(2:25)])) %>%
+  #   mutate(conc = vec)
+
+  
+  rep1_long = pivot_longer(rep1, cols = c(1:16), names_to = "sample", values_to = "rfu") %>%
+    mutate(rep="rep1")
+  # rep2_long = pivot_longer(rep2, cols = c(1:16), names_to = "sample", values_to = "rfu") %>%
+  #   mutate(rep="rep2")
+  # rep3_long = pivot_longer(rep3, cols = c(1:16), names_to = "sample", values_to = "rfu") %>%
+  #   mutate(rep="rep3")
+  # rep4_long = pivot_longer(rep4, cols = c(1:16), names_to = "sample", values_to = "rfu") %>%
+  #   mutate(rep="rep4")
+  
+  data_long=rep1_long
+  # data_long = rbind(rep1_long, rep2_long)
+  # data_long = rbind(data_long, rep3_long)
+  # data_long = rbind(data_long, rep4_long)
+  
+  class(data_long$rfu) = "numeric"
+  
+  return(data_long)
+}
+```
+
+Plot each plate replicate and stitch them together. Added an x=y line for reference, as well as a loess regression curve for each plate to more clearly compare expected vs observed OD. (This is technically usable for the raw fluorescence reads, but shouldn't be used bc the x-axis ranges from 0-1 and doesn't make sense to use with raw RFU.)
+
+```{r}
+plot_od = function(data_long, data_type, read_type){
+  p1 = ggplot(data_long %>% filter(rep=="rep1"), aes(x=conc, y=od)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 1 - Manual"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type))
+  p2 = ggplot(data_long %>% filter(rep=="rep2"), aes(x=conc, y=od)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 2 - Hamilton"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type))
+  p3 = ggplot(data_long %>% filter(rep=="rep3"), aes(x=conc, y=od)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 3 - Hamilton"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type))
+  # p4 = ggplot(data_long %>% filter(rep=="rep4"), aes(x=conc, y=od)) +
+  #   # geom_smooth(size=0.6, col="#9d8189") +
+  #   geom_point(alpha=0.3, col="#495057") +
+  #   geom_abline(slope=1, intercept=0) +
+  #   scale_y_continuous(limits = c(0,1.5)) +
+  #   theme(legend.position = "none") +
+  #   labs(title=paste("Plate 4"),
+  #        x="Expected OD",
+  #        y="Observed OD")
+  
+  patched_plots = p1+p2+p3#+p4+
+    plot_annotation(title = paste("Rhodamine 384w Serial Dilution -", data_type))
+  
+  return(patched_plots)
+}
+```
+
+
+
+
+# Analyze Raw Data
+
+Skip this for the raw fluorescence reads.
+
+```{r}
+raw_data_long = reformat_data(raw_data)
+raw_plots = plot_od(raw_data_long, "Raw Data", "RFU")
+raw_plots
+
+ggsave(plot=raw_plots,
+       filename = here("Data", "Hamilton Rhodamine Test", "fluor",
+                       "raw_od.png"),
+       width=18, height=6)
+```
+
+# Analyze Normalized Data
+
+x=raw value
+n=average of negative controls on the plate
+p=average of positive controls on the plate
+each value here = (x-n)/p
+
+```{r}
+norm_data_long = reformat_data(norm_data)
+norm_plots = plot_od(norm_data_long, "Normalized Data", "RFU")
+norm_plots
+
+ggsave(plot=norm_plots,
+       filename = here("Data", "Hamilton Rhodamine Test", "fluor",
+                       "norm_od.png"),
+       width=18, height=6) 
+#width=12, height=10 for abs, bc there are 4 plots that will be in a 2x2
+```
+
+
+
+# Plot Hamilton against Manual
+
+```{r}
+manual = norm_data_long %>% 
+  filter(rep=="rep1") %>%
+  mutate(m_rfu = rfu)
+ham1 = norm_data_long %>% 
+  filter(rep=="rep2") %>%
+  mutate(h_rfu1 = rfu)
+ham2 = norm_data_long %>% 
+  filter(rep=="rep3") %>%
+  mutate(h_rfu2 = rfu)
+
+both=cbind(manual, ham1)
+both=cbind(both, ham2)
+
+summary(both[,1] == both[,6]) #check if conc rows are the same
+summary(both[,1] == both[,11])
+summary(both[,2] == both[,7]) #check if samp rows are the same
+summary(both[,2] == both[,12])
+both = both[,-c(6,11, #conc dups
+                7,12, #samp dups
+                4,9,14, #reps
+                3,8,13)] #od
+
+
+p1=ggplot(both, aes(x=m_rfu, y=h_rfu1)) +
+  geom_point(alpha=0.5, size=2) +
+    geom_abline(slope=1, intercept=0) +
+    theme(legend.position = "none") +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  scale_y_continuous(trans="log2", limits=c(0.00001, 1)) +
+    labs(title=paste("Rhodamine Dilution (rep 1)"),
+         x=paste("Manual Abs"),
+         y=paste("Hamilton Abs"))
+p2=ggplot(both, aes(x=m_rfu, y=h_rfu2)) +
+  geom_point(alpha=0.5, size=2) +
+    geom_abline(slope=1, intercept=0) +
+    theme(legend.position = "none") +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  scale_y_continuous(trans="log2", limits=c(0.00001, 1)) +
+    labs(title=paste("Rhodamine Dilution (rep 2)"),
+         x=paste("Manual"),
+         y=paste("Hamilton"))
+
+patch = p1+p2 +plot_annotation(title="Manual vs Hamilton Serial Dilution")
+patch
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "manual_vs_hamilton_fluor_norm_log.png"),
+       width=14, height=7)
+```
+
+
+
+# Manual vs Manual
+
+## reformat
+
+```{r}
+x=1
+vec=rep.int(0, 24)
+for(i in 1:23){
+  vec[i] = x
+  x=x/2
+}
+
+man1_t = as.data.frame(t(man1)) %>%
+  mutate(conc=vec)
+man1_long = pivot_longer(man1_t, cols = c(1:16), names_to = "rep", values_to = "rfu") %>%
+    mutate(run="man1")
+
+man2_t = as.data.frame(t(man2)) %>%
+  mutate(conc=vec)
+man2_long = pivot_longer(man2_t, cols = c(1:16), names_to = "rep", values_to = "rfu") %>%
+    mutate(run="man2")
+
+man = rbind(man1_long, man2_long)
+class(man$rfu) = "numeric"
+  
+  
+rm(man1, man2, man1_t, man2_t, man1_long, man2_long)
+```
+
+## normalize
+
+```{r}
+n_av1 = as.numeric(colMeans(man %>%
+  filter(run=="man1" & conc==0) %>%
+  select(rfu)))
+n_av2 = as.numeric(colMeans(man %>%
+  filter(run=="man2" & conc==0) %>%
+  select(rfu)))
+
+p_av1 = as.numeric(colMeans(man %>%
+  filter(run=="man1" & conc==1) %>%
+  select(rfu)))
+p_av2 = as.numeric(colMeans(man %>%
+  filter(run=="man2" & conc==1) %>%
+  select(rfu)))
+
+
+man1_norm = man %>%
+  filter(run=="man1") %>%
+  mutate(rfu_norm = (rfu-n_av1)/p_av1)
+man2_norm = man %>%
+  filter(run=="man2") %>%
+  mutate(rfu_norm = (rfu-n_av2)/p_av1)
+man = rbind(man1_norm, man2_norm)
+
+#merge it with cbind for the second plot
+man1_norm = man %>%
+  filter(run=="man1") %>%
+  mutate(rfu_norm1 = (rfu-n_av1)/p_av1)
+man2_norm = man %>%
+  filter(run=="man2") %>%
+  mutate(rfu_norm2 = (rfu-n_av2)/p_av2)
+man_merge = cbind(man1_norm, man2_norm)
+unique(man_merge[,1]==man_merge[,7]) #should be true
+unique(man_merge[,2]==man_merge[,8]) #should be true
+man_merge = man_merge[,-c(7,8,3,9,4,10,5,11)]
+```
+
+```{r}
+man_merge$rfu_man = rowMeans(man_merge %>% select(rfu_norm1, rfu_norm2))
+```
+
+
+## plots
+
+```{r}
+m=ggplot(man, aes(x=conc, y=rfu_norm, col=run)) +
+  geom_point(alpha=0.4) +
+  # geom_line() +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  geom_abline(slope=1,intercept=0) +
+  scale_color_manual(values=c("blue", "red")) + 
+  labs(x="Expected", y="Observed RFU (norm)",
+       title="Manual Rhodamine Dilutions")
+  # scale_y_continuous(trans="log2")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "manual_comparison_resp_log2.png"),
+       width=8, height=8)
+```
+
+```{r}
+ggplot(man_merge, aes(x=rfu_norm1, y=rfu_norm2)) +
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 - RFU Norm",
+       y="Manual Dilution 2 - RFU Norm",
+       title="Manual Dilution Replicates")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "manual_comparisons_log2.png"),
+       width=8, height=8)
+```
+
+
+
+# New Hamilton Method 1 - disp height
+
+Analyze data from updated hamilton method w/ maxi - adjusting aspiration/dispensing height
+
+## Reformat
+
+```{r}
+ham_disp = reformat_data(ham_disp_raw_data)
+```
+
+## normalize
+
+```{r}
+n_av = as.numeric(colMeans(ham_disp %>%
+  filter(conc==0) %>%
+  select(rfu)))
+p_av = as.numeric(colMeans(ham_disp %>%
+  filter(conc==1) %>%
+  select(rfu)))
+
+ham_disp = ham_disp %>%
+  mutate(rfu_norm = (rfu-n_av)/p_av)
+```
+
+## plots
+
+hamilton resp only - expected v observed
+
+```{r}
+h=ggplot(ham_disp, aes(x=conc, y=rfu_norm)) +
+  geom_point(alpha=0.4) +
+  # geom_line() +
+  geom_abline(slope=1,intercept=0) +
+  labs(x="Expected", y="Observed RFU (norm)",
+       title="Updated Hamilton Rhodamine Dilution")
+  # scale_y_continuous(trans="log2")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_newdispmethod_resp.png"),
+       width=8, height=8)
+```
+
+```{r}
+h+m
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_newdisp_manual_resp.png"),
+       width=16, height=8)
+```
+
+
+new hamilton vs manual
+
+```{r}
+ham_man_merge = cbind(ham_disp %>% mutate(rfu_norm_h=rfu_norm) %>% select(-c(rep,rfu_norm,sample)),
+                      man_merge %>%select(-rep))
+unique(ham_man_merge[,1]==ham_man_merge[,4]) #should be true
+ham_man_merge = ham_man_merge[,-4]
+```
+
+```{r}
+hm1=ggplot(ham_man_merge, aes(x=rfu_norm1, y=rfu_norm_h))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 - RFU Norm",
+       y="Hamilton Dilution - RFU Norm",
+       title="Manual Rep 1 v. Hamilton Dilution")
+hm2=ggplot(ham_man_merge, aes(x=rfu_norm2, y=rfu_norm_h))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 2 - RFU Norm",
+       y="Hamilton Dilution - RFU Norm",
+       title="Manual Rep 2 v. Hamilton Dilution")
+hm1+hm2
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_newdisp_manual_comp.png"),
+       width=16, height=8)
+```
+
+
+
+# New Hamilton Method 2 - mixing
+
+Testing mixing effects on variability. 1st half of every other row is no mixing, the rest are 10 mix cycles. previously was 5 cycles
+
+## reformat
+
+```{r}
+ham_mix0 = ham_mix_raw_data[c(1,3,5,7,9,11,13,15),-1]
+ham_mix10 = ham_mix_raw_data[c(2,4,6,8,10,12,14,16),-1]
+```
+
+```{r}
+#make theoretical ODs/concentrations
+x=1
+vec=rep.int(0, 24)
+for(i in 1:23){
+  vec[i] = x
+  x=x/2
+}
+rm(x)
+  
+#transpose and add concentrations
+ham_mix0 = data.frame(t(ham_mix0)) %>%
+  mutate(conc = vec)
+ham_mix10 = data.frame(t(ham_mix10)) %>%
+  mutate(conc = vec)
+
+#pivot to long format and label
+ham_mix0 = pivot_longer(ham_mix0, cols = c(1:8), names_to = "sample", values_to = "rfu") %>%
+  mutate(rep="mix0")
+ham_mix10 = pivot_longer(ham_mix10, cols = c(1:8), names_to = "sample", values_to = "rfu") %>%
+  mutate(rep="mix10")
+
+class(ham_mix0$rfu) = "numeric"
+class(ham_mix10$rfu) = "numeric"
+  
+ham_mix_r = rbind(ham_mix0, ham_mix10) #all rfu's are in the same col
+ham_mix_c = cbind(ham_mix0 %>% mutate(rfu_0 = rfu) %>% select(-rfu),#rfu for each experimental setting are in their own column
+                  ham_mix10 %>% mutate(rfu_10 = rfu) %>% select(-rfu))[,-c(3,5,6,7)]
+```
+
+## normalize
+
+```{r}
+n_av_0 = as.numeric(colMeans(ham_mix_r %>%
+  filter(conc==0 & rep=="mix0") %>%
+  select(rfu)))
+p_av_0 = as.numeric(colMeans(ham_mix_r %>%
+  filter(conc==1 & rep=="mix0") %>%
+  select(rfu)))
+
+n_av_10 = as.numeric(colMeans(ham_mix_r %>%
+  filter(conc==0 & rep=="mix10") %>%
+  select(rfu)))
+p_av_10 = as.numeric(colMeans(ham_mix_r %>%
+  filter(conc==1 & rep=="mix10") %>%
+  select(rfu)))
+
+ham_mix0 = ham_mix0 %>%
+  mutate(rfu_norm_mix = (rfu-n_av_0)/p_av_0)
+ham_mix10 = ham_mix10 %>%
+  mutate(rfu_norm_mix = (rfu-n_av_10)/p_av_10)
+ham_mix_r = rbind(ham_mix0, ham_mix10) 
+
+ham_mix_c = ham_mix_c %>%
+  mutate(rfu_0_norm = (rfu_0-n_av_0)/(p_av_0),
+         rfu_10_norm = (rfu_10-n_av_10)/(p_av_10))
+```
+
+## add previous results
+
+```{r}
+colnames(ham_man_merge) = c("conc", "rfu", "rfu_disp", "rfu_man1", "rfu_man2", "rfu_tip")
+colnames(ham_mix_c) = c("conc", "sample", "rfu0", "rfu10", "rfu_mix0", "rfu_mix10")
+
+ham_man_merge = ham_man_merge[order(ham_man_merge$conc, decreasing = TRUE),]
+
+ham_mix_c_double = rbind(ham_mix_c, ham_mix_c) #make it an even # of obs
+ham_mix_c_double = ham_mix_c_double[order(ham_mix_c_double$conc, decreasing = TRUE),]
+
+ham_man_mix_merge = cbind(ham_man_merge %>% select(-rfu),
+                          ham_mix_c_double %>% select(-c(sample, rfu0, rfu10)))
+
+unique(ham_man_mix_merge[,1] == ham_man_mix_merge[,6])
+
+ham_man_mix_merge = ham_man_mix_merge[,-6]
+```
+
+
+
+## plots
+
+response
+
+```{r}
+ggplot(ham_mix_r, aes(x=conc, y=rfu_norm_mix, col=rep)) +
+  geom_point(alpha=0.7) +
+  # geom_line() +
+  geom_abline(slope=1,intercept=0) +
+  labs(x="Expected", y="Observed RFU (norm)",
+       title="Hamilton Rhodamine Dilution +- Mixing")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_mix0_v_mix10_resp.png"),
+       width=8, height=8)
+```
+
+
+mix 0 vs mix 10
+
+```{r}
+ggplot(ham_mix_c, aes(x=rfu_mix0, y=rfu_mix10))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  labs(x="Hamilton Dilution - No mixing - RFU Norm",
+       y="Hamilton Dilution - Mix 10x - RFU Norm",
+       title="Hamilton Dilution +- Mixing")
+```
+
+```{r}
+x1=ggplot(ham_man_mix_merge, aes(x=rfu_man1, y=rfu_mix0))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 (RFU Norm)",
+       y="Hamilton Dilution - No Mix (RFU Norm)",
+       title="No Mixing")
+
+x2=ggplot(ham_man_mix_merge, aes(x=rfu_man2, y=rfu_mix0))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 2 (RFU Norm)",
+       y="Hamilton Dilution - No Mix (RFU Norm)",
+       title="No Mixing")
+
+x3=ggplot(ham_man_mix_merge, aes(x=rfu_man1, y=rfu_mix10))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 (RFU Norm)",
+       y="Hamilton Dilution - Mix 10x (RFU Norm)",
+       title="Mixing 10x")
+
+x4=ggplot(ham_man_mix_merge, aes(x=rfu_man2, y=rfu_mix10))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 2 (RFU Norm)",
+       y="Hamilton Dilution - Mix 10x (RFU Norm)",
+       title="Mixing 10x")
+
+x1+x2+x3+x4
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_mix0_10_manual_comp.png"),
+       width=12, height=12)
+```
+
+mix 5 vs mix 10
+
+```{r}
+x5=ggplot(ham_man_mix_merge, aes(x=rfu_man1, y=rfu_norm_disp))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 (RFU Norm)",
+       y="Hamilton Dilution - Mix 5x (RFU Norm)",
+       title="Mixing 5x")
+x6=ggplot(ham_man_mix_merge, aes(x=rfu_man2, y=rfu_norm_disp))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 2 (RFU Norm)",
+       y="Hamilton Dilution - Mix 5x (RFU Norm)",
+       title="Mixing 5x")
+
+x5+x6+x3+x4
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_mix5_10_manual_comp.png"),
+       width=12, height=12)
+```
+
+```{r}
+x1+x2+x5+x6+x3+x4+
+  plot_layout(ncol=2)
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_mix0_5_10_manual_comp_log2.png"),
+       width=12, height=16)
+```
+
+
+# Testing w/ tyler
+
+## test 1
+
+changing liquid class and dispension at surface instead of jet
+
+```{r}
+tyler_disp1 = reformat_data(tyler_disp)
+
+
+n_av_t = as.numeric(colMeans(tyler_disp1 %>%
+  filter(conc==0) %>%
+  select(rfu)))
+p_av_t = as.numeric(colMeans(tyler_disp1 %>%
+  filter(conc==1) %>%
+  select(rfu)))
+
+tyler_disp1 = tyler_disp1 %>%
+  mutate(rfu_norm_t = (rfu-n_av_t)/p_av_t)
+```
+
+```{r}
+hmmt_merge = cbind(ham_man_mix_merge, tyler_disp1)
+unique(hmmt_merge[,1]==hmmt_merge[,8])
+hmmt_merge = hmmt_merge[,-c(8:10)]
+```
+
+```{r}
+t1=ggplot(hmmt_merge, aes(x=rfu_man1, y=rfu_norm_t))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  # scale_x_continuous(trans="log2") +
+  # scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 (RFU Norm)",
+       y="Hamilton Dilution - Updated",
+       title="Updated Dispense")
+t2=ggplot(hmmt_merge, aes(x=rfu_man2, y=rfu_norm_t))+
+  geom_point()+
+  geom_abline(slope=1, intercept=0) +
+  # scale_x_continuous(trans="log2") +
+  # scale_y_continuous(trans="log2") +
+  labs(x="Manual Dilution 1 (RFU Norm)",
+       y="Hamilton Dilution - Updated",
+       title="Updated Dispense")
+
+t1+t2
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_tyler_disp_manual_comp.png"),
+       width=18, height=9)
+```
+
+## manual - 1 row of new tips every transfer
+
+```{r}
+manual_tip = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                            "RhodamineB_384w_manual_1row_allnewtips.xlsx"))[50,-1]
+manual_tip = data.frame(t(manual_tip)) %>%
+  mutate(conc=vec) %>%
+  mutate(rfu=as.numeric(t.manual_tip.)) %>%
+  select(-t.manual_tip.) %>%
+  mutate(rfu_norm_tip = (rfu-83)/50603)
+```
+
+
+```{r}
+tip_merge = cbind(man_merge%>%filter(rep=="V1"), manual_tip)
+tip_merge=tip_merge[,-c(6,7)]
+
+tip_merge$rfu_mix10 = as.numeric(as.vector(
+  ham_mix10%>%filter(sample=="X1") %>%select(rfu_norm_mix))$rfu_norm_mix)
+
+tip_merge$rfu_ham_og = as.numeric(as.vector(
+  norm_data_long%>%filter(sample=="X1"&rep=="rep1") %>%select(rfu))$rfu)
+
+tip_merge_long = pivot_longer(tip_merge, cols=c(rfu_mix10, rfu_norm1, rfu_ham_og))
+
+tip_merge_long_man = pivot_longer(tip_merge, cols=c(rfu_norm1, rfu_norm2))
+
+```
+
+```{r}
+tm1=ggplot(tip_merge_long, aes(x=rfu_norm_tip, y=value, col=name))+
+  geom_point(size=2)+
+  geom_abline(slope=1, intercept=0)
+  # scale_x_continuous(trans="log2") +
+  # scale_y_continuous(trans="log2") +
+  # labs(x="Manual Dilution - Normal",
+  #      y="Manual Dilution - New tips",
+  #      title="New Tips Every Transfer")
+tm2=ggplot(tip_merge_long, aes(x=rfu_norm_tip, y=value, col=name))+
+  geom_point(size=2)+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") 
+  # labs(x="Manual Dilution - Normal",
+  #      y="Manual Dilution - New tips",
+  #      title="New Tips Every Transfer")
+tm1+tm2
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_og_v_10_v_manual.png"),
+       width=18, height=9)
+```
+
+manual w/o change vs manual w/ change
+
+```{r}
+ggplot(tip_merge_long_man, aes(x=rfu_norm_tip, y=value, col=name))+
+  geom_point(size=2)+
+  geom_abline(slope=1, intercept=0)
+  # scale_x_continuous(trans="log2") +
+  # scale_y_continuous(trans="log2") 
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "manual_w_wo_tipchange.png"),
+       width=9, height=9)
+```
+
+manual w/ change vs expected
+
+```{r}
+ggplot(tip_merge_long_man, aes(x=conc, y=rfu_norm_tip))+
+  geom_point(size=2)+
+  geom_abline(slope=1, intercept=0)
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "manual_w_tipchange_exp_vs_obs.png"),
+       width=9, height=9)
+```
+
+
+## blowout volume 5
+reformat
+```{r}
+bo5 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                            "RhodamineB_384w_blowoutvol5.xlsx"))[c(50:65),]
+
+bo5_r = reformat_data(bo5) %>% select(-rep)
+```
+norm
+```{r}
+n_av_bo = as.numeric(colMeans(bo5_r %>%
+  filter(conc==0) %>%
+  select(rfu)))
+p_av_bo = as.numeric(colMeans(bo5_r %>%
+  filter(conc==1) %>%
+  select(rfu)))
+
+bo5_r = bo5_r %>%
+  mutate(rfu_norm_bo = (rfu-n_av_bo)/p_av_bo)
+```
+
+add prev data
+```{r}
+bo5_merge = cbind(man_merge, bo5_r)
+bo5_merge = bo5_merge[,-c(2,6,8)]
+
+bo5_merge$rfu_mix10 =hmmt_merge$rfu_mix10
+
+bo5_merge$rfu_ham_og = as.numeric(as.vector(
+  norm_data_long%>%filter(rep=="rep2") %>%select(rfu))$rfu) #rep1 is a manual run
+
+bo5_merge = bo5_merge %>%
+  mutate(loop_id = factor(case_when(
+    sample == "X1"|sample == "X3"|sample == "X5"|sample == "X7"|
+      sample == "X9"|sample == "X11"|sample == "X13"|sample == "X15" ~ 1,
+    sample == "X2"|sample == "X4"|sample == "X6"|sample == "X8"|
+      sample == "X10"|sample == "X12"|sample == "X14"|sample == "X16" ~ 2,
+  )))
+
+
+bo5_merge_av = bo5_merge %>%
+  group_by(conc) %>%
+  summarise_at(vars("rfu_norm1","rfu_norm2","rfu_man","rfu_norm_bo","rfu_mix10","rfu_ham_og"),
+               list(av = mean))
+
+bo5_merge_av = bo5_merge_av[order(bo5_merge_av$conc, decreasing=TRUE),]
+tip_merge = tip_merge[order(tip_merge$conc, decreasing=TRUE),]
+
+bo5_merge_av$rfu_tip = tip_merge$rfu_norm_tip
+bo5_merge_l = pivot_longer(bo5_merge_av,
+                           cols=c(rfu_mix10_av, 
+                                  rfu_norm1_av, rfu_norm2_av,
+                                  rfu_ham_og_av,
+                                  rfu_norm_bo_av))
+
+bo5_merge_l_all = pivot_longer(bo5_merge_av,
+                           cols=c(rfu_mix10_av, 
+                                  rfu_man_av,
+                                  rfu_ham_og_av,
+                                  rfu_norm_bo_av,
+                                  rfu_tip))
+```
+
+```{r}
+#against the 2 manual runs
+ggplot(bo5_merge, aes(x=rfu_norm1, y=rfu_norm_bo)) +
+  geom_point()+
+  geom_abline(slope=1, intercept=0)
+  # scale_x_continuous(trans="log2") +
+  # scale_y_continuous(trans="log2") 
+ggplot(bo5_merge, aes(x=rfu_norm2, y=rfu_norm_bo)) +
+  geom_point()+
+  geom_abline(slope=1, intercept=0)
+  # scale_x_continuous(trans="log2") +
+  # scale_y_continuous(trans="log2") 
+
+ggplot(bo5_merge, aes(x=rfu_man, y=rfu_norm_bo, col=loop_id)) +
+  geom_point()+
+  scale_color_manual(values=c("#3a5a40","#90a955")) +
+  geom_abline(slope=1, intercept=0) +
+  # scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  # scale_y_continuous(trans="log2", limits=c(0.00001, 1)) +
+labs(y="Hamilton - increased blowout",
+       x="Manual",
+       title="Increased Blowout")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "blowout_v_manAv_loop_labeled.png"),
+       width=9, height=9)
+```
+
+
+
+```{r}
+all1=ggplot(bo5_merge_l, aes(x=rfu_tip, y=value, col=name)) +
+   geom_point(size=2)+
+  geom_line(alpha=0.2) +
+  geom_abline(slope=1, intercept=0) +
+  theme(legend.position="none")
+all2=ggplot(bo5_merge_l, aes(x=rfu_tip, y=value, col=name)) +
+   geom_point(size=2)+
+  geom_line(alpha=0.2) +
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2")
+
+all1+all2
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything_v_tip.png"),
+       width=18, height=9)
+```
+
+```{r}
+ggplot(bo5_merge_l_all, aes(x=conc, y=value, col=name)) +
+   geom_point(size=2.5)+
+  geom_line(alpha=0.3) +
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(trans="log2") +
+  labs(title="Expected vs Observed RFU",
+       y="Log2 RFU (norm)",
+       x= "Log2 Expected RFU")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything_log.png"),
+       width=11, height=9)
+
+ggplot(bo5_merge_l_all, aes(x=conc, y=value, col=name)) +
+   geom_point(size=2.5)+
+  geom_line(alpha=0.3) +
+  geom_abline(slope=1, intercept=0) +
+  labs(title="Expected vs Observed RFU",
+       y="RFU (norm)",
+       x= "Expected RFU")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything.png"),
+       width=11, height=9)
+```
+
+
+# 4x runs
+
+## reformat/norm
+
+```{r}
+run1 = reformat_data(run1) %>%
+  mutate(rfu1 = rfu) %>%
+  select(-c(rfu, rep))
+run2 = reformat_data(run2) %>%
+  mutate(rfu2 = rfu) %>%
+  select(-c(rfu, rep))
+run3 = reformat_data(run3) %>%
+  mutate(rfu3 = rfu) %>%
+  select(-c(rfu, rep))
+run4 = reformat_data(run4) %>%
+  mutate(rfu4 = rfu) %>%
+  select(-c(rfu, rep))
+
+all_runs = do.call(cbind, list(run1,run2,run3,run4))
+all_runs=all_runs[,-c(4,5,7,8,10,11)]
+```
+
+```{r}
+conc = unique(run1$conc)
+for(i in 1:length(conc)){
+  assign(paste0("run1_", i),
+    ggplot(run1%>%filter(conc==conc[i]),
+         aes(x=sample, y=rfu1)) +
+    geom_point() +
+    labs(title=paste("Dose", conc[i]))
+  )
+}
+run1_1 + run1_2 + run1_3 + run1_4 + run1_5 + 
+  run1_6 + run1_7 + run1_8 + run1_9 + run1_10 + 
+  run1_11 + run1_12 + run1_13 + run1_14 + run1_15 + 
+  run1_16 + run1_17 + run1_18 + run1_19 + run1_20 +
+  run1_21 + run1_22 + run1_23 + run1_24 +
+  plot_layout(ncol=6)
+  
+  ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "run1_by_sample.png"),
+       width=16, height=10)
+
+```
+
+
+```{r}
+n_av = c(
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==0) %>%
+  select(rfu1))),
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==0) %>%
+  select(rfu2))),
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==0) %>%
+  select(rfu3))),
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==0) %>%
+  select(rfu4)))
+)
+
+p_av = c(
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==1) %>%
+  select(rfu1))),
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==1) %>%
+  select(rfu2))),
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==1) %>%
+  select(rfu3))),
+  as.numeric(colMeans(all_runs %>%
+  filter(conc==1) %>%
+  select(rfu4)))
+)
+
+
+all_runs = all_runs %>%
+  mutate(rfu1_norm = (rfu1-n_av[1])/p_av[1],
+         rfu2_norm = (rfu2-n_av[2])/p_av[2],
+         rfu3_norm = (rfu3-n_av[3])/p_av[3],
+         rfu4_norm = (rfu4-n_av[4])/p_av[4]) %>%
+  select(-c(rfu1,rfu2,rfu3,rfu4))
+```
+
+add manual runs
+```{r}
+unique(all_runs$conc == man_merge$conc)
+
+all_runs$rfu_man = man_merge$rfu_man
+```
+
+pivot
+```{r}
+all_runs_long = pivot_longer(all_runs, cols=c(rfu1_norm, rfu2_norm, rfu3_norm, rfu4_norm),
+                             names_to = "run", values_to = "rfu_ham")
+```
+
+
+## plot
+
+```{r}
+ggplot(all_runs_long, aes(x=rfu_man,y=rfu_ham, col=run)) +
+  geom_point(alpha=0.5) +
+  geom_abline(slope=1)
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor", "4run_comp.png"),
+       width=13, height=12)
+```
+
+```{r}
+p1=ggplot(all_runs, aes(x=rfu1_norm, y=rfu2_norm)) +
+  geom_point() +
+  geom_abline(slope=1)
+p2=ggplot(all_runs, aes(x=rfu1_norm, y=rfu3_norm)) +
+  geom_point() +
+  geom_abline(slope=1)
+p3=ggplot(all_runs, aes(x=rfu1_norm, y=rfu4_norm)) +
+  geom_point() +
+  geom_abline(slope=1)
+p4=ggplot(all_runs, aes(x=rfu2_norm, y=rfu3_norm)) +
+  geom_point() +
+  geom_abline(slope=1)
+p5=ggplot(all_runs, aes(x=rfu2_norm, y=rfu4_norm)) +
+  geom_point() +
+  geom_abline(slope=1)
+p6=ggplot(all_runs, aes(x=rfu3_norm, y=rfu4_norm)) +
+  geom_point() +
+  geom_abline(slope=1)
+
+p1+p2+p3+p4+p5+p6
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor", "4run_comp_pair.png"),
+       width=20, height=12)
+```
+
+
+# manual tip change, full 384w
+
+```{r}
+tip2 = reformat_data(tip2)
+
+n_tip = colMeans(tip2%>%filter(conc==0)%>%select(rfu))
+p_tip = colMeans(tip2%>%filter(conc==1)%>%select(rfu))
+
+tip2 = tip2 %>%
+  select(-rep) %>%
+  mutate(rfu_tip = (rfu-n_tip)/p_tip)
+```
+
+```{r}
+unique(bo5_merge$conc==tip2$conc)
+
+all = cbind(tip2%>%select(-rfu),
+            bo5_merge%>%select(rfu_man, rfu_norm_bo, rfu_ham_og, rfu_mix10))
+
+all_long = pivot_longer(all,
+                           cols=c(rfu_tip,
+                                  rfu_man, 
+                                  rfu_norm_bo,
+                                  rfu_ham_og,
+                                  rfu_mix10))
+```
+
+manual exp v obs responses
+```{r}
+ggplot(all, aes(x=conc, y=rfu_tip)) +
+  geom_point() +
+  geom_abline(slope=1)
+
+
+ggplot(all_long%>%filter(name=="rfu_tip" | name=="rfu_man"),
+       aes(x=conc, y=value, col=name)) +
+  # geom_smooth(se=FALSE, alpha=0.2) +
+  geom_point(alpha=0.5) +
+  geom_abline(slope=1) +
+  labs(title="Manual +- Tip Changing",
+       y="Expected RFU",
+       x="RFU (norm)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "man_w_wo_tip_change_pts.png"),
+       width=10, height=9)
+
+ggplot(all_long%>%filter(name=="rfu_tip" | name=="rfu_man"),
+       aes(x=conc, y=value, col=name)) +
+  # geom_smooth(se=FALSE, alpha=0.2) +
+  geom_point(alpha=0.5) +
+  geom_abline(slope=1) +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1))+
+  scale_y_continuous(trans="log2", limits=c(0.00001, 1))+
+  labs(title="Manual +- Tip Changing",
+       y="Expected RFU",
+       x="RFU (norm)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "man_w_wo_tip_change_log_pts.png"),
+       width=10, height=9)
+```
+
+remake everything plot
+
+```{r}
+ggplot(all_long, aes(x=conc, y=value, col=name)) +
+  geom_point(size=2, alpha=0.5)+
+  geom_abline(slope=1, intercept=0) +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  scale_y_continuous(trans="log2", limits=c(0.00001, 1)) +
+  labs(title="Expected vs Observed RFU",
+       y="Log2 RFU (norm)",
+       x= "Log2 Expected RFU")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything_log.png"),
+       width=11, height=9)
+
+ggplot(all_long, aes(x=conc, y=value, col=name)) +
+  geom_point(size=2,alpha=0.5)+
+  geom_abline(slope=1, intercept=0) +
+  labs(title="Expected vs Observed RFU",
+       y="RFU (norm)",
+       x= "Expected RFU")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything.png"),
+       width=11, height=9)
+```
+
+```{r}
+all_av = all %>%
+  group_by(conc) %>%
+  summarise_at(vars("rfu_tip","rfu_man","rfu_norm_bo","rfu_ham_og","rfu_mix10"),
+               list(av = mean))
+
+all_av_l = pivot_longer(all_av,
+                           cols=c(rfu_tip_av, 
+                                  rfu_man_av, rfu_norm_bo_av,
+                                  rfu_ham_og_av,
+                                  rfu_mix10_av))
+```
+
+```{r}
+ggplot(all_av_l, aes(x=conc, y=value, col=name)) +
+  geom_point(size=2)+
+  geom_line(slope=1, intercept=0) +
+  geom_abline(slope=1) +
+  labs(title="Expected vs Observed RFU",
+       y="RFU (norm)",
+       x= "Expected RFU")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything_av.png"),
+       width=11, height=9)
+
+ggplot(all_av_l, aes(x=conc, y=value, col=name)) +
+  geom_point(size=2)+
+  geom_line(slope=1, intercept=0) +
+  geom_abline(slope=1) +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  scale_y_continuous(trans="log2", limits=c(0.00001, 1)) +
+  labs(title="Expected vs Observed RFU",
+       y="RFU (norm)",
+       x= "Expected RFU")
+ggsave(here("Data", "Hamilton Rhodamine Test", "fluor",
+            "hamilton_everything_log_av.png"),
+       width=11, height=9)
+```
+

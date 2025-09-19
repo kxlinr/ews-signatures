@@ -1,0 +1,349 @@
+---
+title: "Individual VDCE Drug Assay Analysis"
+author: "Kristi Lin-Rahardja"
+date: "2023-09-07"
+output: html_document
+---
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(drc)
+library(tidyverse)
+```
+
+# Load Data
+
+```{r}
+data = read_excel(here("Data", "indiv_formatted_data.xlsx"), sheet="formatted") %>%
+  mutate(rep = as.factor(rep))
+```
+
+
+# Organize Data
+
+```{r}
+vin = data %>% filter(drug=="vincristine")
+dox = data %>% filter(drug=="doxorubicin")
+cyc = data %>% filter(drug=="cyclophosphamide")
+eto = data %>% filter(drug=="etoposide")
+
+vin_c = data %>% filter(drug=="vincristine ctrl")
+dox_c = data %>% filter(drug=="doxorubicin ctrl")
+cyc_c = data %>% filter(drug=="cyclophosphamide ctrl")
+eto_c = data %>% filter(drug=="etoposide ctrl")
+```
+
+# Plot
+
+## Plot Drug Response
+
+```{r}
+pv = ggplot(vin, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,120), n.breaks=5)+
+  scale_color_manual(values = c("#092327", "#0b5351", "#00a9a5")) +
+  theme(legend.position = "none") +
+  labs(title="Vincristine",
+       x="log2(Dose) (uM)",
+       y="% Survival")
+pd = ggplot(dox, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,100), n.breaks=5)+
+  scale_color_manual(values = c("#d95d39", "#f18805", "#f3a712")) +
+  theme(legend.position = "none") +
+  labs(title="Doxorubicin",
+       x="log2(Dose) (uM)",
+       y="% Survival")
+pc = ggplot(cyc, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,100), n.breaks=5)+
+  scale_color_manual(values = c("#3c096c", "#5a189a", "#c77dff")) +
+  theme(legend.position = "none") +
+  labs(title="Cyclophosphamide",
+       x="log2(Dose) (uM)",
+       y="% Survival")
+pe = ggplot(eto, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,100), n.breaks=5)+
+  scale_color_manual(values = c("#800f2f", "#c9184a", "#ff758f")) +
+  theme(legend.position = "none") +
+  labs(title="Etoposide",
+       x="log2(Dose) (uM)",
+       y="% Survival")
+
+drc = pv + pd + pc + pe
+drc
+ggsave(drc, filename=here("Plots", "vdce_drug_response.png"),
+       width=10, height=7)
+ggsave(pv, filename=here("Plots", "vin_drug_response.png"),
+       width=10, height=7)
+ggsave(pd, filename=here("Plots", "dox_drug_response.png"),
+       width=10, height=7)
+ggsave(pc, filename=here("Plots", "cyc_drug_response.png"),
+       width=10, height=7)
+ggsave(pe, filename=here("Plots", "eto_drug_response.png"),
+       width=10, height=7)
+```
+
+one of the wells appears to be a dud - vincristine, rep 3, dose 0.3125, well K24. for `drc` curve fitting, will probably want to drop that point
+
+
+## Plot Controls
+
+```{r}
+pvc = ggplot(vin_c, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  scale_y_continuous(limits=c(0,120), n.breaks=5)+
+  scale_color_manual(values = c("#092327", "#0b5351", "#00a9a5")) +
+  theme(legend.position = "none") +
+  labs(title="DMSO Control (Vincristine)",
+       x="log10(Dose) (uM)",
+       y="% Survival")
+pdc = ggplot(dox_c, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  scale_y_continuous(limits=c(0,120), n.breaks=5)+
+  scale_color_manual(values = c("#d95d39", "#f18805", "#f3a712")) +
+  theme(legend.position = "none") +
+  labs(title="DMSO Control (Doxorubicin)",
+       x="log10(Dose) (uM)",
+       y="% Survival")
+pcc = ggplot(cyc_c, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  scale_y_continuous(limits=c(0,120), n.breaks=5)+
+  scale_color_manual(values = c("#3c096c", "#5a189a", "#c77dff")) +
+  theme(legend.position = "none") +
+  labs(title="NaThio Control (Cyclophosphamide)",
+       x="log10(Dose) (uM)",
+       y="% Survival")
+pec = ggplot(eto_c, aes(x=dose, y=pct_surv, col=rep)) +
+  geom_point(size=2, alpha=0.8) +
+  geom_line() +
+  scale_x_continuous(trans="log10") +
+  scale_y_continuous(limits=c(0,120), n.breaks=5)+
+  scale_color_manual(values = c("#800f2f", "#c9184a", "#ff758f")) +
+  theme(legend.position = "none") +
+  labs(title="DMSO Control (Etoposide)",
+       x="log10(Dose) (uM)",
+       y="% Survival")
+
+drc_c = pvc + pdc + pcc + pec
+drc_c
+ggsave(drc_c, filename=here("Plots", "vdce_ctrl_drug_response.png"),
+       width=10, height=7)
+ggsave(pvc, filename=here("Plots", "vin_ctrl_drug_response.png"),
+       width=10, height=7)
+ggsave(pdc, filename=here("Plots", "dox_ctrl_drug_response.png"),
+       width=10, height=7)
+ggsave(pcc, filename=here("Plots", "cyc_ctrl_drug_response.png"),
+       width=10, height=7)
+ggsave(pec, filename=here("Plots", "eto_ctrl_drug_response.png"),
+       width=10, height=7)
+```
+
+
+
+# Fit Curve
+
+```{r}
+ec50 = data.frame(matrix(nrow=12, ncol=6))
+colnames(ec50) = c("drug", "rep", "ec50", "ic50", "ec20", "ec80")
+```
+
+
+```{r}
+find_ec50 = function(data, drug){
+#fit 4-param hill function
+  #define equation for the 4-param logistic equation
+  hill = function(x, params){ #x=doses, y=surv, params are the 4 params to sweep through
+    b=params[1]
+    c=params[2]
+    d=params[3]
+    f=params[4]
+    
+    ((d-c)/(1+(x/f)^b) + c)
+    }
+  #define mean squared error of predicted vs actual survival; this function will be minimized by optim
+  mse = function(params, doses, surv){ 
+          mean(((hill(x=doses, params))-surv)^2)
+  }
+  #inverse of the LL.4, input is surv=50 and output is the associated dose; enter params from optim
+  ic50 = function(b,c,d,e, x=50){
+      ic50=f*(((d-c)/(x-c)-1)^(1/b))
+      return(ic50)
+  }
+  
+  #set starting values to sweep from
+  drc_fit = drm(pct_surv~dose, curveid=rep,
+                data=data,
+                fct=LL.4(names=c("b","c", "d", "e")))
+  
+  params = c(b = rowMeans(drc_fit[["parmMat"]])[1], 
+             c = rowMeans(drc_fit[["parmMat"]])[2], 
+             d = rowMeans(drc_fit[["parmMat"]])[3], 
+             f = rowMeans(drc_fit[["parmMat"]])[4]) 
+  #initialize df to store the data
+  temp_ec50 = data.frame(matrix(nrow=3, ncol=6))
+  colnames(temp_ec50) = c("drug", "rep", "ec50", "ic50", "ec20", "ec80")
+  #store params to plot later
+  fits = list(rep1=vector(), rep2=vector(), rep3=vector())
+  
+  
+  
+  for(i in 1:length(unique(data$rep))){ #run through each replicate individually
+    data_rep = data %>% filter(rep==as.character(i))
+      #find true params for hill function
+      opt_par = optim( #gradient descent ("sweep" kinda) through a bunch of params until mse minimized and then gives bak the optimized params
+          fn=mse, 
+          par = params, 
+          doses = data_rep$dose,
+          surv = data_rep$pct_surv,
+          method="BFGS"
+          )
+
+    #define the params
+    b=opt_par[["par"]][["b"]] #hill slope
+    c=opt_par[["par"]][["c"]] #lower asymptot
+    d=opt_par[["par"]][["d"]] #upper asymp
+    f=opt_par[["par"]][["f"]] #ED50
+    
+    #use params to find ic50
+    ic = ic50(b,c,d,e)
+      
+    #store calculated values for plotting later
+    temp_ec50[i,] = c(drug, i, f, ic, 
+                      drc::ED(drc_fit, 20)[i,1],
+                      drc::ED(drc_fit, 80)[i,1])
+    fits[[i]] = c(b,c,d,f)
+  }
+
+  #identify values for each technical replicate, for plotting
+  b1 = fits[[1]][1]
+  c1 = fits[[1]][2]
+  d1 = fits[[1]][3]
+  f1 = fits[[1]][4]
+    
+  b2 = fits[[2]][1]
+  c2 = fits[[2]][2]
+  d2 = fits[[2]][3]
+  f2 = fits[[2]][4]
+  
+  b3 = fits[[3]][1]
+  c3 = fits[[3]][2]
+  d3 = fits[[3]][3]
+  f3 = fits[[3]][4]
+  
+  ecsurv1 = ((d1-c1)/(1+(f1/f1)^b1) + c1)
+  ecsurv2 = ((d2-c2)/(1+(f2/f2)^b2) + c2)
+  ecsurv3 = ((d3-c3)/(1+(f3/f3)^b) + c3)
+  
+#Plot curve w/ points
+  up = function(x){ #capitalize first letter of a string
+    paste(toupper(substring(x, 1, 1)),
+          tolower(substring(x, 2, nchar(x))),
+          sep = "")
+  }
+  
+  ggplot(data, aes(x=dose,y=pct_surv, col=rep))+
+    geom_point(alpha=0.5)+ #plot actual data points
+    scale_color_manual(values=c("#edae49","#d1495b","#00798c")) + #color reps
+    scale_x_continuous(trans="log2") +
+    stat_function(fun=function(x){((d1-c1)/(1+(x/f1)^b1) + c1)},geom="line", col="#edae49")+ #plot fitted eq for each rep
+    stat_function(fun=function(x){((d2-c2)/(1+(x/f2)^b2) + c2)},geom="line", col="#d1495b")+
+    stat_function(fun=function(x){((d3-c3)/(1+(x/f3)^b3) + c3)},geom="line", col="#00798c")+
+    
+    geom_point(aes(x=f1, y=ecsurv1), col="#fb5607",shape=4, size=3)+ #plot points: EC50x is darker, IC50* is lighter
+    geom_point(aes(x=as.numeric(temp_ec50[1,4]),y=50),col="#f79256",shape=8, size=3) +
+    geom_point(aes(x=f2, y=ecsurv2), col="#820263",shape=4, size=3)+
+    geom_point(aes(x=as.numeric(temp_ec50[2,4]),y=50),col="#d90368",shape=8, size=3) +
+    geom_point(aes(x=f3, y=ecsurv3), col="#4464ad",shape=4, size=3)+
+    geom_point(aes(x=as.numeric(temp_ec50[3,4]), y=50),col="#78a1bb",shape=8, size=3) +
+
+    labs(title=paste(up(drug), "Dose Response"),
+         y="% Survival",
+         x=paste0("Dose (", unique(data$unit), ")")) +
+    theme(legend.position = "none")
+  
+  ggsave(here("Plots", paste0(drug,"_drc.png")),
+         width=10, height=8)
+  
+  return(temp_ec50)
+}
+```
+
+
+```{r}
+#run the above function for each drug
+ec50[c(1:3),] = find_ec50(vin[-40,], "vincristine") #removed the outlier
+ec50[c(4:6),] = find_ec50(dox, "doxorubicin")
+ec50[c(7:9),] = find_ec50(cyc, "cyclophosphamide")
+ec50[c(10:12),] = find_ec50(eto, "etoposide")
+
+
+nat_ec = data.frame(matrix(nrow=3, ncol=6))
+colnames(nat_ec) = c("drug", "rep", "ec50", "ic50", "ec20", "ec80")
+nat_ec=find_ec50(cyc_c, "NaThio")
+```
+
+```{r}
+#calc the averages across the tech reps
+class(ec50$ec50) = "numeric" #idk why i have to do this every time but whatever
+class(ec50$ic50) = "numeric"
+class(ec50$ec20) = "numeric"
+class(ec50$ec80) = "numeric"
+ec50[13,] = c("vin avg", "0", colMeans(ec50%>%filter(drug=="vincristine") %>% select(ec50, ic50, ec20, ec80)))
+class(ec50$ec50) = "numeric"
+class(ec50$ic50) = "numeric"
+class(ec50$ec20) = "numeric"
+class(ec50$ec80) = "numeric"
+ec50[14,] = c("dox avg", "0", colMeans(ec50%>%filter(drug=="doxorubicin") %>% select(ec50, ic50, ec20, ec80)))
+class(ec50$ec50) = "numeric"
+class(ec50$ic50) = "numeric"
+class(ec50$ec20) = "numeric"
+class(ec50$ec80) = "numeric"
+ec50[15,] = c("cyc avg", "0", colMeans(ec50%>%filter(drug=="cyclophosphamide") %>% select(ec50, ic50, ec20, ec80)))
+class(ec50$ec50) = "numeric"
+class(ec50$ic50) = "numeric"
+class(ec50$ec20) = "numeric"
+class(ec50$ec80) = "numeric"
+ec50[16,] = c("eto avg", "0", colMeans(ec50%>%filter(drug=="etoposide") %>% select(ec50, ic50, ec20, ec80)))
+
+ec50$unit = "uM" #this is hard coded to be for all the drugs bc i know its all the same and im lazy
+```
+
+```{r}
+write.csv(ec50, here("indiv_ec-ic50s.csv"))
+```
+
+```{r}
+#repeat for nathio
+class(nat_ec$ec50) = "numeric"
+class(nat_ec$ic50) = "numeric"
+class(nat_ec$ec20) = "numeric"
+class(nat_ec$ec80) = "numeric"
+nat_ec[4,] = c("nat avg", "0", colMeans(nat_ec %>% select(ec50, ic50, ec20, ec80)))
+nat_ec[4,]
+pcc
+```
+

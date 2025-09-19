@@ -1,0 +1,6 @@
+Proportion_above_threshold	NA proportion
+DDX23	1	0
+MAEA	1	0
+ADRA1B	0.0273972602739726	0
+RPL14P1	1	0
+RPL5P33	0	0

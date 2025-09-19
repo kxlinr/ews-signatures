@@ -1,0 +1,2552 @@
+---
+title: "Model Sigs"
+author: "Kristi Lin-Rahardja"
+date: "2025-05-30"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(stats) #lm, glm
+library(pROC) #auc
+library(glmnet) #glmnet, cv.glmnet
+library(randomForest)
+library(e1071) #svm
+library(tidyverse)
+
+set.seed(323)
+```
+
+# Load & Format Data
+
+## Sigs
+
+```{r}
+full_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs.rds"))
+exp_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs_exp_only.rds"))
+trimmed_all = readRDS(here("Data", "Sequencing", "trimmed_sigs_updown.rds"))
+trimmed_e_all = readRDS(here("Data", "Sequencing", "trimmed_sigs_updown_exp.rds"))
+
+#remove hyphens from genes
+full_sigs = lapply(full_sigs, function(drug){lapply(drug, function(vec) gsub("-", ".", vec))})
+exp_sigs = lapply(exp_sigs, function(drug){lapply(drug, function(vec) gsub("-", ".", vec))})
+trimmed_all = lapply(trimmed_all, function(drug){lapply(drug, function(vec) gsub("-", ".", vec))})
+trimmed_e_all = lapply(trimmed_e_all, function(drug){lapply(drug, function(vec) gsub("-", ".", vec))})
+
+#unnest the list
+full_sigs_updown = purrr::map(full_sigs, ~ unique(unlist(.x)))
+exp_sigs_updown = purrr::map(exp_sigs, ~ unique(unlist(.x)))
+trimmed_all_updown = purrr::map(trimmed_all, ~ unique(unlist(.x)))
+trimmed_e_all_updown = purrr::map(trimmed_e_all, ~ unique(unlist(.x)))
+
+full_sigs_up = lapply(full_sigs, `[[`, 1)
+exp_sigs_up = lapply(exp_sigs, `[[`, 1)
+trimmed_all_up = lapply(trimmed_all, `[[`, 1)
+trimmed_e_all_up = lapply(trimmed_e_all, `[[`, 1)
+
+rm(full_sigs, exp_sigs, trimmed_all, trimmed_e_all)
+```
+
+
+## Drug Response
+
+```{r}
+#collateral drug response, luminescence normalized to ctrls
+dr = rbind(
+  readRDS(here("Data", "Collateral Screens", "wt_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc1_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec1_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc2_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec2_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc3_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec3_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc4_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec4_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "vdc5_cs_processed.rds")),
+  readRDS(here("Data", "Collateral Screens", "ec5_cs_processed.rds"))
+)
+
+#censor EC1 r1-7 and VDC2 r8-10 -- wrong media royally screwed up those plates
+#also vdc5 r2,3,6,7 and ec5 r1,3,4 -- contaminated plates
+omit_cycle = c("EC1_1", "EC1_2", "EC1_3", "EC1_4", "EC1_5",
+               "EC1_6", "EC1_7", "VDC2_8", "VDC2_9", "VDC2_10",
+               "VDC5_2", "VDC5_3", "VDC5_6", "VDC5_7",
+               "EC5_1", "EC5_3", "EC5_4")
+
+#label unique sample IDs
+dr = dr %>%
+  mutate(id = paste0(cycle, "_", ev_rep))
+dr = subset(dr, !(id %in% omit_cycle))
+
+#rename the columns to match what the function requires
+dr = dr %>%
+  mutate(cycle = tolower(cycle),
+         er = ev_rep,
+         dose = dose_conc,
+         unit = "uM",
+         rep = tech_rep,
+         pct_surv = value_norm) %>%
+  mutate(cycle_num = case_when(cycle=="wt" ~ 0,
+                               cycle=="vdc1" ~ 1,
+                               cycle=="ec1" ~ 2,
+                               cycle=="vdc2" ~ 3,
+                               cycle=="ec2" ~ 4,
+                               cycle=="vdc3" ~ 5,
+                               cycle=="ec3" ~ 6,
+                               cycle=="vdc4" ~ 7,
+                               cycle=="ec4" ~ 8,
+                               cycle=="vdc5" ~ 9,
+                               cycle=="ec5" ~ 10
+                               ),
+         id = paste0(cycle, ".", er)) %>%
+  select(id, cycle, cycle_num, 
+         er, drug, dose, unit, rep, pct_surv)
+
+#keep track of the drugs that were only tested at 1 dose
+drugs_1dose = c("Paxilline", "Canrenone", "Agomelatine", "FX-11", "Decitabine",
+                "Galanthamine", "PFI-4", "Loxapine", "Temozolomide", 
+                "5-R-Rivaroxaban", "Selumetinib")
+# all_drugs=drugs
+# drugs = all_drugs[!(all_drugs %in% drugs_1dose)]
+# drugs = drugs[drugs!="DMSO"]
+# drugs = drugs[drugs!="STS"]
+
+rm(omit_cycle)
+```
+
+## Expression
+
+```{r}
+cts2 = readRDS(here("Data", "Sequencing", "counts", "norm_counts.rds"))
+#convert the quantile-normalized cts to z-scores
+cts2_mat = as.matrix(pivot_wider(cts2, #pivot back to a matrix
+                       id_cols = gene_symbol,
+                       names_from = sample_id,
+                       values_from = count))
+cts2_mat_rows = cts2_mat[,"gene_symbol"] #save the row an col names
+cts2_mat = cts2_mat[,-1] #remove the genes as a column
+cts2_mat_cols = colnames(cts2_mat)
+cts2_mat <- apply(cts2_mat, 2, as.numeric) #make the matrix numeric
+rownames(cts2_mat) <- cts2_mat_rows #put the row and col names back
+colnames(cts2_mat) <- cts2_mat_cols
+cts_norm = scale(cts2_mat, center=T) #convert to z-score
+
+rm(cts2_mat, cts2_mat_rows, cts2_mat_cols, cts2)
+
+#remove hyphens from gene symbols
+rows = rownames(cts_norm)
+rows = str_replace_all(rows, "-", ".")
+rownames(cts_norm) = rows
+```
+
+
+# Helper Function
+
+Run different predictive models that use signature genes (expression z-scores) to predict surival % at each dose. From the model, collect Spearman's rho or AUC for each sample.
+
+## Prep Data per Signature
+
+Subset gene expression values in each signature and combine with the drug response data. Additionally, we'll randomly assign 70% of the samples to train the models and the remaining 30% for testing.
+
+Later, for the logistic regressions, we'll need to predict `surv` as a binary variable. To discretize the continuous values, we'll classify each as high (1) or low (0) based on if the value is greater than or equal to the median survival.
+
+```{r}
+prep_sig_data = function(sig, sig_name, expr, surv){
+  #subset the expression data for the sig genes
+  samps = (unique(surv %>% filter(drug == str_extract(sig_name, "[^_]+")) %>% select(id)))[,1] #samples tested
+  samps = samps[which(samps %in% colnames(expr))] #samples tested AND sequenced
+  sig_expr = data.frame(expr[c(sig), c(samps)]) #subset data by sig genes and samples
+  if(length(sig)==1){
+    colnames(sig_expr) = sig[1]
+    sig_expr = as.data.frame(t(sig_expr))
+  }
+  rm(samps)
+  sig_expr$gene = rownames(sig_expr)
+  sig_expr = pivot_longer(data.frame(sig_expr), 
+                           cols=-c("gene"),
+                           names_to="id", 
+                           values_to = "expression")
+    
+  #combine with the survival data
+  prepped_data = full_join(sig_expr,
+                           surv %>% 
+                             mutate(id = case_when(cycle=="wt"~"wt.0", TRUE~id)) %>%
+                             filter(drug==str_extract(sig_name, "[^_]+")),
+                          by=c("id"),
+                          relationship="many-to-many") %>%
+    filter(drug != "DMSO" & drug != "STS") #remove the pos and neg controls
+  
+  prepped_data = na.omit(prepped_data)#remember some collat DR samples were 
+                                      #dropped bc of contamination
+  
+  #create train/test groups
+  samps = unique(prepped_data$id)
+  n_train = floor(0.70 * length(samps)) # 70 % of them
+
+  train_index = sample(seq_along(samps), n_train)  # random positions
+  train_samples = samps[train_index]               # the IDs
+  test_samples = samps[-train_index]
+  
+  prepped_data = prepped_data %>%
+    mutate(model_group = case_when(id %in% train_samples ~ "train",
+                                   id %in% test_samples ~ "test"))
+  
+  #rename the genes that have hyphens
+   prepped_data = prepped_data %>%
+    mutate(gene = str_replace_all(gene,"-","."))
+  
+  #discretize surv results and label doses
+  prepped_data = prepped_data %>%
+    mutate(dose_class = paste0("dose", dense_rank(dose))) %>% 
+    group_by(drug, dose_class) %>%
+    mutate(surv_high = ifelse(pct_surv >= median(pct_surv, na.rm=T), 
+                              1L, 0L)) %>%
+    ungroup()
+  prepped_data = pivot_wider(prepped_data,
+                             names_from  = gene,
+                             values_from = expression)
+  
+  return(prepped_data)
+}
+```
+
+## Linear Regression
+
+```{r}
+run_linreg = function(sig_list, expr, surv){
+  metrics = data.frame(drug = character(),
+                        sig_n = numeric(),
+                        dose_n = numeric(),
+                        model = character(),
+                        
+                        d1_p = numeric(),
+                        d1_rho = numeric(),
+                        d2_p = numeric(),
+                        d2_rho = numeric())
+
+  drugs = names(sig_list)
+  n_drugs = length(sig_list)
+  
+  for(d in 1:n_drugs){ #go through each drug
+    print(paste(d, ",", drugs[[d]]))
+    data_subset = prep_sig_data(sig = sig_list[[d]],
+                                sig_name = names(sig_list)[d],
+                                expr = expr, surv = surv)
+
+    if(length(unique(data_subset$dose)) == 2){ #fit 2 models if 2 doses
+      dose1 = unique(data_subset$dose)[1]
+      dose2 = unique(data_subset$dose)[2]
+      
+      #fit models
+      lmf1 = data_subset %>% 
+        filter(dose==dose1 & model_group=="train") %>%
+        select(pct_surv, all_of(sig_list[[d]])) %>%
+        lm(pct_surv~., data=.)
+               
+      lmf2 = data_subset %>% 
+        filter(dose==dose2 & model_group=="train") %>%
+        select(pct_surv, all_of(sig_list[[d]])) %>%
+        lm(pct_surv~., data=.)
+      
+      #check for NA coefficients. if they exist, remove them and refit
+      bad_coef = is.na(coef(lmf1))
+      if (any(bad_coef)) {
+        # Drop those predictors and re-fit
+        data_clean = data_subset %>%
+          filter(model_group=="train"&dose==dose1) %>%
+          select(pct_surv, all_of(sig_list[[d]]))
+          data_clean = data_clean[ , !bad_coef] 
+        lmf1 = lm(pct_surv ~ ., data = data_clean)
+      }
+      bad_coef = is.na(coef(lmf2))
+      if (any(bad_coef)) {
+        # Drop those predictors and re-fit
+        data_clean = data_subset %>%
+          filter(model_group=="train"&dose==dose2) %>%
+          select(pct_surv, all_of(sig_list[[d]]))
+          data_clean = data_clean[ , !bad_coef] 
+        lmf2 = lm(pct_surv ~ ., data = data_clean)
+      }
+      
+      
+      #get stats from model
+      lm1 = summary(lmf1)
+      lm2 = summary(lmf2)
+        
+      #use model to predict survival
+      pred1 = predict(lmf1,
+                       data_subset %>% 
+                         filter(dose==dose1 & model_group=="test"))
+      pred2 = predict(lmf2,
+                       data_subset %>% 
+                         filter(dose==dose2 & model_group=="test"))
+      #measure correlation of prediction and actual surv
+      regr1 = cor.test(pred1, 
+                        c(data_subset[which(data_subset$dose==dose1 &
+                                            data_subset$model_group=="test"),
+                                    "pct_surv"])$pct_surv,
+                         method = "spearman")
+      regr2 = cor.test(pred2, 
+                        c(data_subset[which(data_subset$dose==dose2 &
+                                            data_subset$model_group=="test"),
+                                    "pct_surv"])$pct_surv,
+                         method = "spearman")
+      
+      #log results
+      metrics = rbind(metrics,
+                       data.frame(drug = drugs[d], 
+                                  sig_n = length(sig_list[[d]]),
+                                  dose_n = 2,
+                                  model = "linreg",
+                                  
+                                  d1_p = regr1$p.value,
+                                  d1_rho = regr1$estimate,
+                                  
+                                  d2_p = regr2$p.value,
+                                  d2_rho = regr2$estimate
+                                  ))
+
+      rm(dose1, dose2, lmf1, lmf2, lm1, lm2, pred1, pred2, regr1, regr2)
+    } else { #fit model once if 1 dose
+      #fit model
+      lmf1 = data_subset %>% 
+        filter(model_group=="train") %>%
+        select(pct_surv, all_of(sig_list[[d]])) %>%
+        lm(pct_surv~., data=.)
+        
+      #check for NA coefficients. if they exist, remove them and refit
+      bad_coef = is.na(coef(lmf1))
+      if (any(bad_coef)) {
+        # Drop those predictors and re-fit
+        data_clean = data_subset %>%
+          filter(model_group=="train") %>%
+          select(pct_surv, all_of(sig_list[[d]]))
+          data_clean = data_clean[ , !bad_coef] 
+        lmf1 = lm(pct_surv ~ ., data = data_clean)
+      }
+      
+      #get model stats
+      lm1 = summary(lmf1)
+      
+      #use model to predict surv
+      pred1 = predict(lmf1,
+                      data_subset %>% 
+                        filter(model_group=="test"))
+
+      #correlation of prediction vs actual surv
+      regr1 = cor.test(pred1, 
+                        c(data_subset[which(data_subset$model_group=="test"),
+                                    "pct_surv"])$pct_surv,
+                         method = "spearman")
+      #log stats
+      metrics = rbind(metrics,
+                       data.frame(drug = drugs[d], 
+                                  sig_n = length(sig_list[[d]]),
+                                  dose_n = 1,
+                                  model = "linreg",
+                                  
+                                  d1_p = regr1$p.value,
+                                  d1_rho = regr1$estimate,
+                                  d2_p = NA,
+                                  d2_rho = NA
+                                  ))
+      
+      rm(lmf1, lm1, pred1, regr1)
+    } #end if
+  } #end for
+  return(metrics)
+}
+```
+
+## Logistic Regression
+
+```{r}
+run_logreg = function(sig_list, expr, surv){
+  metrics = data.frame(drug = character(),
+                        sig_n = numeric(),
+                        dose_n = numeric(),
+                        model = character(),
+                        
+                        d1_auc = numeric(),
+                        d2_auc = numeric())
+
+  n_drugs = length(sig_list)
+  drugs = names(sig_list)
+  
+  
+  for(d in 1:n_drugs){ #go through each drug
+    print(paste(d,",",drugs[d]))
+    data_subset = prep_sig_data(sig = sig_list[[d]],
+                                sig_name = names(sig_list)[d],
+                                expr = expr, surv = surv) %>%
+      mutate(surv_high=factor(surv_high,ordered=T,levels=c(0,1)))
+    
+    if(length(unique(data_subset$dose)) == 2){ #fit 2 models if 2 doses
+      dose1 = unique(data_subset$dose)[1]
+      dose2 = unique(data_subset$dose)[2]
+      
+      #fit models
+      lmf1 = data_subset %>% 
+        filter(dose==dose1 & model_group=="train") %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        glm(surv_high~., data=.,family="binomial")
+
+      lmf2 = data_subset %>% 
+        filter(dose==dose2 & model_group=="train") %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        glm(surv_high~., data=.,family="binomial")
+      
+      bad_coef = is.na(coef(lmf1))
+      if (any(bad_coef)) {
+        # Drop those predictors and re-fit
+        data_clean = data_subset %>%
+          filter(model_group=="train"&dose==dose1) %>%
+          select(pct_surv, all_of(sig_list[[d]]))
+          data_clean = data_clean[ , !bad_coef] 
+        lmf1 = lm(pct_surv ~ ., data = data_clean)
+      }
+      bad_coef = is.na(coef(lmf2))
+      if (any(bad_coef)) {
+        # Drop those predictors and re-fit
+        data_clean = data_subset %>%
+          filter(model_group=="train"&dose==dose2) %>%
+          select(pct_surv, all_of(sig_list[[d]]))
+          data_clean = data_clean[ , !bad_coef] 
+        lmf2 = lm(pct_surv ~ ., data = data_clean)
+      }
+      
+      #get stats from model
+      lm1 = summary(lmf1)
+      lm2 = summary(lmf2)
+        
+      #use model to predict survival
+      pred1 = predict(lmf1,
+                       data_subset %>% 
+                         filter(dose==dose1 & model_group=="test"),
+                       type="response")
+      pred2 = predict(lmf2,
+                       data_subset %>% 
+                         filter(dose==dose2 & model_group=="test"),
+                       type="response")
+      #measure correlation of prediction and actual surv
+      regr1 = na.omit(data.frame(predictions = pred1,
+                         surv_high = data_subset%>%
+                           filter(model_group=="test"&dose==dose1)%>%
+                           select(surv_high)))
+      regr2 = na.omit(data.frame(predictions = pred1,
+                         surv_high = data_subset%>%
+                           filter(model_group=="test"&dose==dose2)%>%
+                           select(surv_high)))
+      
+      #log results
+      metrics = rbind(metrics,
+                       data.frame(drug = drugs[d], 
+                                  sig_n = length(sig_list[[d]]),
+                                  dose_n = 2,
+                                  model = "logreg",
+                                  
+                                  d1_auc = c(auc(roc(regr1$surv_high, 
+                                                     regr1$predictions, quiet=TRUE))),
+                                  d2_auc = c(auc(roc(regr2$surv_high, 
+                                                     regr2$predictions, quiet=TRUE)))
+                                  ))
+
+      rm(dose1, dose2, lmf1, lmf2, lm1, lm2, pred1, pred2, regr1, regr2, bad_coef)
+    } else { #fit model once if 1 dose
+      dose1 = unique(data_subset$dose)[1]
+      #fit models
+      lmf1 =  data_subset %>% 
+        filter(dose==dose1 & model_group=="train") %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        glm(surv_high~., data=.,family="binomial")
+      
+      bad_coef = is.na(coef(lmf1))
+      if (any(bad_coef)) {
+        # Drop those predictors and re-fit
+        data_clean = data_subset %>%
+          filter(model_group=="train") %>%
+          select(pct_surv, all_of(sig_list[[d]]))
+          data_clean = data_clean[ , !bad_coef] 
+        lmf1 = lm(pct_surv ~ ., data = data_clean)
+      }
+      
+      #get stats from model
+      lm1 = summary(lmf1)
+        
+      #use model to predict survival
+      pred1 = predict(lmf1,
+                       data_subset %>% 
+                         filter(dose==dose1 & model_group=="test"),
+                       type="response")
+      
+      #measure correlation of prediction and actual surv
+      regr1 = na.omit(data.frame(predictions = pred1,
+                         surv_high = data_subset%>%filter(model_group=="test")%>%select(surv_high)))
+      
+      #log results
+      metrics = rbind(metrics,
+                       data.frame(drug = drugs[d], 
+                                  sig_n = length(sig_list[[d]]),
+                                  dose_n = 1,
+                                  model = "logreg",
+                                  
+                                  d1_auc = c(auc(roc(regr1$surv_high, 
+                                                     regr1$predictions, quiet=TRUE))),
+                                  d2_auc = NA
+                                  ))
+      
+      rm(dose1, lmf1, lm1, pred1, regr1)
+    } #end if
+  } #end for
+  return(metrics)
+}
+```
+
+## SVM
+
+```{r}
+run_svm = function(sig_list, expr, surv, kernel){
+  metrics = data.frame(drug = character(),
+                        sig_n = numeric(),
+                        dose_n = numeric(),
+                        model = character(),
+                        
+                        d1_auc = numeric(),
+                        d2_auc = numeric())
+  drugs = names(sig_list)
+  
+  if(kernel=="polynomial"){
+    degrees=3
+  } else {
+    degrees=3:5
+  }
+  
+  for(d in 1:length(drugs)){
+    # print(paste(d,",",drugs[d]))
+    #subset the data
+    data_subset = prep_sig_data(sig = sig_list[[d]],
+                                sig_name = names(sig_list)[d],
+                                expr = expr, surv = surv)
+    
+    if(length(unique(data_subset$dose))==2){ #for 2 doses
+      dose1 = unique(data_subset$dose)[1]
+      dose2 = unique(data_subset$dose)[2]
+      
+      #parameter sweep, then fit with the best params
+      params1 = data_subset %>% 
+        filter(model_group=="train"&dose==dose1) %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        tune.svm(surv_high~., data = .,
+                 degree=3:5, gamma=10^(-3:3), 
+                 kernel=kernel, scale=FALSE)
+      
+      params2 = data_subset %>% 
+        filter(model_group=="train"&dose==dose2) %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        tune.svm(surv_high~., data = .,
+                 degree=3:5, gamma=10^(-3:3), 
+                 kernel=kernel, scale=FALSE)
+      
+      fit1 = data_subset %>% 
+        filter(model_group=="train"&dose==dose1) %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        svm(surv_high~.,
+                data = .,
+                kernel=kernel,
+                gamma=params1$best.parameters$gamma, 
+                cost=params1$best.model$cost, 
+                degree=params1$best.parameters$degree,
+                probability=TRUE)
+      fit2 = data_subset %>% 
+        filter(model_group=="train"&dose==dose2) %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        svm(surv_high~.,
+                data = .,
+                kernel=kernel,
+                gamma=params2$best.parameters$gamma, 
+                cost=params2$best.model$cost, 
+                degree=params2$best.parameters$degree,
+                probability=TRUE)
+      
+      
+      #predict using model
+      pred1 = predict(fit1, type="prob", probability=TRUE,
+                     newdata=data_subset%>%filter(model_group=="test"&dose==dose1))
+      pred2 = predict(fit2, type="prob", probability=TRUE,
+                     newdata=data_subset%>%filter(model_group=="test"&dose==dose2))
+      pred_df1 = data.frame(predictions=as.numeric(pred1), 
+                           surv_high=data_subset%>%
+                             filter(model_group=="test"&dose==dose1)%>%
+                             select(surv_high))
+      pred_df2 = data.frame(predictions=as.numeric(pred2), 
+                           surv_high=data_subset%>%
+                             filter(model_group=="test"&dose==dose2)%>%
+                             select(surv_high))
+      #store results
+      metrics = rbind(metrics,
+                      data.frame(drug = drugs[d],
+                                 sig_n = length(sig_list[[d]]),
+                                 dose_n = length(unique(data_subset$dose)),
+                                 model = paste0("svm_", substr(kernel,1,3)),
+                                 d1_auc = c(auc(roc(pred_df1$surv_high, 
+                                                     pred_df1$predictions, 
+                                                     quiet=TRUE))),
+                                 d2_auc = c(auc(roc(pred_df2$surv_high, 
+                                                     pred_df2$predictions, 
+                                                     quiet=TRUE)))))
+      
+      rm(data_subset, params1, params2, fit1, fit2, pred1, pred2, pred_df1, pred_df2)
+      
+    } else { #for 1 dose
+      #parameter sweep, then fit with the best params
+      params = data_subset %>% 
+        filter(model_group=="train") %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        tune.svm(surv_high~., data = .,
+                 degree=3:5, gamma=10^(-3:3), 
+                 kernel=kernel, scale=FALSE)
+      
+      fit = data_subset %>% 
+        filter(model_group=="train") %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        svm(surv_high~.,
+                data = .,
+                kernel=kernel,
+                gamma=params$best.parameters$gamma, 
+                cost=params$best.model$cost, 
+                degree=params$best.parameters$degree,
+                probability=TRUE)
+      
+      #predict using model
+      pred = predict(fit, type="prob", probability=TRUE,
+                     newdata=data_subset%>%filter(model_group=="test"))
+      pred_df = data.frame(predictions=as.numeric(pred), 
+                           surv_high=data_subset%>%
+                             filter(model_group=="test")%>%
+                             select(surv_high))
+      #store results
+      metrics = rbind(metrics,
+                      data.frame(drug = drugs[d],
+                                 sig_n = length(sig_list[[d]]),
+                                 dose_n = length(unique(data_subset$dose)),
+                                 model = paste0("svm_", substr(kernel,1,3)),
+                                 d1_auc = c(auc(roc(pred_df$surv_high, 
+                                                     pred_df$predictions, 
+                                                     quiet=TRUE))),
+                                 d2_auc = NA))
+      
+      rm(data_subset, params, fit, pred, pred_df)
+      
+    } #end dose n if/else
+  } #end drug for loop
+  return(metrics)
+}
+```
+
+## Random Forest
+
+```{r}
+run_rf = function(sig_list, expr, surv){
+  metrics = data.frame(drug = character(),
+                        sig_n = numeric(),
+                        dose_n = numeric(),
+                        model = character(),
+                        
+                        d1_auc = numeric(),
+                        d2_auc = numeric())
+  drugs = names(sig_list)
+  
+  for(d in 1:length(drugs)){
+    print(paste(d,",",drugs[d]))
+    #subset the data
+    data_subset = prep_sig_data(sig = sig_list[[d]],
+                                sig_name = names(sig_list)[d],
+                                expr = expr, surv = surv) %>%
+      mutate(surv_high=factor(surv_high, ordered=T,
+                              levels=c(0,1)))
+    
+     if(length(unique(data_subset$dose))==2){ #for 2 doses
+      dose1 = unique(data_subset$dose)[1]
+      dose2 = unique(data_subset$dose)[2]
+      
+      #fit model for each dose
+      fit1 = data_subset %>% 
+        filter(model_group=="train"&dose==dose1) %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        randomForest(factor(surv_high)~.,
+                data = ., ntree=500)
+      fit2 = data_subset %>% 
+        filter(model_group=="train"&dose==dose2) %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        randomForest(factor(surv_high)~.,
+                data = ., ntree=500)
+      
+      
+      #predict using model
+      pred1 = predict(fit1, type="prob",
+                     newdata=data_subset%>%
+                       filter(model_group=="test"&dose==dose1))[,"1"]
+      pred2 = predict(fit2, type="prob",
+                     newdata=data_subset%>%
+                       filter(model_group=="test"&dose==dose2))[,"1"]
+      pred_df1 = data.frame(predictions=as.numeric(pred1), 
+                           surv_high=data_subset%>%
+                             filter(model_group=="test"&dose==dose1)%>%
+                             select(surv_high))
+      pred_df2 = data.frame(predictions=as.numeric(pred2), 
+                           surv_high=data_subset%>%
+                             filter(model_group=="test"&dose==dose2)%>%
+                             select(surv_high))
+      #store results
+      metrics = rbind(metrics,
+                      data.frame(drug = drugs[d],
+                                 sig_n = length(sig_list[[d]]),
+                                 dose_n = length(unique(data_subset$dose)),
+                                 model = "rf",
+                                 d1_auc = c(auc(roc(pred_df1$surv_high, 
+                                                     pred_df1$predictions, 
+                                                     quiet=TRUE))),
+                                 d2_auc = c(auc(roc(pred_df2$surv_high, 
+                                                     pred_df2$predictions, 
+                                                     quiet=TRUE)))))
+      
+      rm(data_subset, fit1, fit2, pred1, pred2, pred_df1, pred_df2)
+      
+    } else { #for 1 dose
+      #fit model
+      fit = data_subset %>% 
+        filter(model_group=="train") %>%
+        select(surv_high, all_of(sig_list[[d]])) %>%
+        randomForest(factor(surv_high)~.,
+                data = ., ntree=500)
+      
+      #predict using model
+      pred = predict(fit, type="prob",
+                     newdata=data_subset%>%
+                       filter(model_group=="test"))[,"1"]
+      pred_df = data.frame(predictions=as.numeric(pred), 
+                           surv_high=data_subset%>%
+                             filter(model_group=="test")%>%
+                             select(surv_high))
+      #store results
+      metrics = rbind(metrics,
+                      data.frame(drug = drugs[d],
+                                 sig_n = length(sig_list[[d]]),
+                                 dose_n = length(unique(data_subset$dose)),
+                                 model = "rf",
+                                 d1_auc = c(auc(roc(pred_df$surv_high, 
+                                                     pred_df$predictions, 
+                                                     quiet=TRUE))),
+                                 d2_auc = NA))
+      
+      rm(data_subset, fit, pred, pred_df)
+    } #end dose n if/else
+  } #end for
+  return(metrics)
+}
+```
+
+## Penalized Linear Regression
+
+```{r}
+# alpha = 0 for ridge regression (L2)
+# alpha = 1 for lasso regression (L1)
+# alpha = 0.5 for elastic regression 
+run_plinreg = function(sig_list, expr, surv, alpha){
+  metrics = data.frame(drug = character(),
+                        sig_n = numeric(),
+                        dose_n = numeric(),
+                        model = character(),
+                        
+                        d1_p = numeric(),
+                        d1_rho = numeric(),
+                        d2_p = numeric(),
+                        d2_rho = numeric())
+  
+  drugs = names(sig_list)
+  
+  if(alpha==0){
+    model_name="ridge"
+    } else if(alpha==1){
+      model_name="lasso"
+    } else if(alpha==0.5){
+      model_name="elastic.net"
+    }
+  
+  for(d in 1:length(drugs)){
+    print(paste(d, ",", drugs[d]))
+    #subset data
+    data_subset = prep_sig_data(sig=sig_list[[d]],
+                                sig_name=names(sig_list)[d],
+                                expr=expr, surv=surv)
+    
+    #check if there is only 1 gene in the sig -- penalized regr wont run with only 1 predictor
+    if(length(sig_list[[d]])>1){ #run if the sig is >1 gene
+      if(length(unique(data_subset$dose))==2){#for 2 doses
+        dose1 = unique(data_subset$dose)[1]
+        dose2 = unique(data_subset$dose)[2]
+        
+        #format data
+        train_x1 = data_subset %>%
+          filter(model_group=="train"&dose==dose1) %>%
+          select(all_of(sig_list[[d]]))
+        train_y1 = data_subset %>%
+          filter(model_group=="train"&dose==dose1) %>%
+          select(pct_surv)
+        test_x1 = data_subset %>%
+          filter(model_group=="test"&dose==dose1) %>%
+          select(all_of(sig_list[[d]]))
+        test_y1 = data_subset %>%
+          filter(model_group=="test"&dose==dose1) %>%
+          select(pct_surv)
+  
+        train_x2 = data_subset %>%
+          filter(model_group=="train"&dose==dose2) %>%
+          select(all_of(sig_list[[d]]))
+        train_y2 = data_subset %>%
+          filter(model_group=="train"&dose==dose2) %>%
+          select(pct_surv)
+        test_x2 = data_subset %>%
+          filter(model_group=="test"&dose==dose2) %>%
+          select(all_of(sig_list[[d]]))
+        test_y2 = data_subset %>%
+          filter(model_group=="test"&dose==dose2) %>%
+          select(pct_surv)
+        
+        #fit the models
+        cv1 = cv.glmnet(x = as.matrix(train_x1),
+                  y = as.matrix(train_y1), 
+                  alpha = alpha)
+        fit1 = glmnet(x = as.matrix(train_x1),
+                      y = as.matrix(train_y1), 
+                      alpha = alpha,
+                      lambda = cv1$lambda.min, 
+                      family = "gaussian")
+        cv2 = cv.glmnet(x = as.matrix(train_x2),
+                  y = as.matrix(train_y2), 
+                  alpha = alpha)
+        fit2 = glmnet(x = as.matrix(train_x2),
+                      y = as.matrix(train_y2), 
+                      alpha = alpha,
+                      lambda = cv2$lambda.min, 
+                      family = "gaussian")
+        
+        #predict in the test set
+        pred1 = predict(fit1, newx = as.matrix(test_x1), type = "response")
+        regr1 = cor.test(pred1, as.matrix(test_y1), method = "spearman")
+        pred2 = predict(fit2, newx = as.matrix(test_x2), type = "response")
+        regr2 = cor.test(pred2, as.matrix(test_y2), method = "spearman")
+        
+        metrics = rbind(metrics, data.frame(
+                          drug = drugs[d],
+                          sig_n = length(sig_list[[d]]),
+                          dose_n = length(unique(data_subset$dose)),
+                          model = paste0("pen.linreg.",model_name),
+                          
+                          d1_p = regr1$p.value,
+                          d1_rho = regr1$estimate,
+                          d2_p = regr2$p.value,
+                          d2_rho = regr2$estimate))
+        
+        rm(train_x1,train_x2,train_y1,train_y2,
+           test_x1,test_x2,test_y1,test_y2, 
+           cv1, fit1, cv2, fit2,
+           pred1, regr1, pred2, regr2)
+      } else { #for 1 dose
+        #format data
+        train_x1 = data_subset %>%
+          filter(model_group=="train") %>%
+          select(all_of(sig_list[[d]]))
+        train_y1 = data_subset %>%
+          filter(model_group=="train") %>%
+          select(pct_surv)
+        test_x1 = data_subset %>%
+          filter(model_group=="test"&dose) %>%
+          select(all_of(sig_list[[d]]))
+        test_y1 = data_subset %>%
+          filter(model_group=="test") %>%
+          select(pct_surv)
+        
+        #fit the models
+        cv1 = cv.glmnet(x = as.matrix(train_x1),
+                  y = as.matrix(train_y1), 
+                  alpha = alpha)
+        fit1 = glmnet(x = as.matrix(train_x1),
+                      y = as.matrix(train_y1), 
+                      alpha = alpha,
+                      lambda = cv1$lambda.min, 
+                      family = "gaussian")
+        
+        #predict in the test set
+        pred1 = predict(fit1, newx = as.matrix(test_x1), type = "response")
+        regr1 = cor.test(pred1, as.matrix(test_y1), method = "spearman")
+        
+        metrics = rbind(metrics, data.frame(
+                          drug = drugs[d],
+                          sig_n = length(sig_list[[d]]),
+                          dose_n = length(unique(data_subset$dose)),
+                          model = paste0("pen.linreg.",model_name),
+                          
+                          d1_p = regr1$p.value,
+                          d1_rho = regr1$estimate,
+                          d2_p = NA,
+                          d2_rho = NA))
+        
+        rm(train_x1,train_y1,test_x1,test_y1, 
+           cv1, fit1, pred1, regr1)
+      }#end if for doses
+    } else { #if the sig is 1 gene
+      print(paste(drugs[d], "sig is only 1 gene, skipping this regression."))
+      metrics = rbind(metrics, data.frame(
+                          drug = drugs[d],
+                          sig_n = length(sig_list[[d]]),
+                          dose_n = length(unique(data_subset$dose)),
+                          model = paste0("pen.linreg.",model_name),
+                          
+                          d1_p = NA,
+                          d1_rho = NA,
+                          d2_p = NA,
+                          d2_rho = NA))
+    } #end if for checking sig length
+  } #end for
+   return(metrics)
+}
+```
+
+## Penalized Logistic Regression
+
+```{r}
+# alpha = 0 for ridge regression (L2)
+# alpha = 1 for lasso regression (L1)
+# alpha = 0.5 for elastic regression 
+run_plogreg = function(sig_list, expr, surv, alpha){
+  metrics = data.frame(drug = character(),
+                        sig_n = numeric(),
+                        dose_n = numeric(),
+                        model = character(),
+                        
+                        d1_auc = numeric(),
+                        d2_auc = numeric())
+  
+  drugs = names(sig_list)
+  
+  if(alpha==0){
+    model_name="ridge"
+    } else if(alpha==1){
+      model_name="lasso"
+    } else if(alpha==0.5){
+      model_name="elastic.net"
+    }
+  
+  for(d in 1:length(drugs)){
+    print(paste(d, ",", drugs[d]))
+    #subset data
+    data_subset = prep_sig_data(sig=sig_list[[d]],
+                                sig_name=names(sig_list)[d],
+                                expr=expr, surv=surv)
+    
+    #check if there is only 1 gene in the sig -- penalized regr wont run with only 1 predictor
+    if(length(sig_list[[d]])>1){ #run if the sig is >1 gene
+      if(length(unique(data_subset$dose))==2){#for 2 doses
+        dose1 = unique(data_subset$dose)[1]
+        dose2 = unique(data_subset$dose)[2]
+        
+        #format data
+        train_x1 = data_subset %>%
+          filter(model_group=="train"&dose==dose1) %>%
+          select(all_of(sig_list[[d]]))
+        train_y1 = data_subset %>%
+          filter(model_group=="train"&dose==dose1) %>%
+          select(surv_high)
+        test_x1 = data_subset %>%
+          filter(model_group=="test"&dose==dose1) %>%
+          select(all_of(sig_list[[d]]))
+        test_y1 = data_subset %>%
+          filter(model_group=="test"&dose==dose1) %>%
+          select(surv_high)
+  
+        train_x2 = data_subset %>%
+          filter(model_group=="train"&dose==dose2) %>%
+          select(all_of(sig_list[[d]]))
+        train_y2 = data_subset %>%
+          filter(model_group=="train"&dose==dose2) %>%
+          select(surv_high)
+        test_x2 = data_subset %>%
+          filter(model_group=="test"&dose==dose2) %>%
+          select(all_of(sig_list[[d]]))
+        test_y2 = data_subset %>%
+          filter(model_group=="test"&dose==dose2) %>%
+          select(surv_high)
+        
+        #fit the models
+        cv1 = cv.glmnet(x = as.matrix(train_x1),
+                  y = as.matrix(train_y1), 
+                  alpha = alpha)
+        fit1 = glmnet(x = as.matrix(train_x1),
+                      y = as.matrix(train_y1), 
+                      alpha = alpha,
+                      lambda = cv1$lambda.min, 
+                      family = "binomial")
+        cv2 = cv.glmnet(x = as.matrix(train_x2),
+                  y = as.matrix(train_y2), 
+                  alpha = alpha)
+        fit2 = glmnet(x = as.matrix(train_x2),
+                      y = as.matrix(train_y2), 
+                      alpha = alpha,
+                      lambda = cv2$lambda.min, 
+                      family = "binomial")
+        
+        #predict in the test set
+        pred1 = predict(fit1, newx = as.matrix(test_x1), 
+                        type = "response",type.measure="class")
+        pred2 = predict(fit2, newx = as.matrix(test_x2), 
+                        type = "response", type.measure="class")
+        pred1_df <- data.frame(predictions = pred1, 
+                           labels = as.matrix(test_y1))
+        colnames(pred1_df) = c("predictions", "labels")
+        pred2_df <- data.frame(predictions = pred2, 
+                           labels = as.matrix(test_y2))
+        colnames(pred2_df) = c("predictions", "labels")
+        
+        metrics = rbind(metrics, data.frame(
+                          drug = drugs[d],
+                          sig_n = length(sig_list[[d]]),
+                          dose_n = length(unique(data_subset$dose)),
+                          model = paste0("pen.logreg.",model_name),
+                          
+                          d1_auc = c(auc(roc(pred1_df$labels, pred1_df$predictions, 
+                                             quiet=TRUE))),
+                          d2_auc = c(auc(roc(pred2_df$labels, pred2_df$predictions, 
+                                             quiet=TRUE)))))
+        
+        rm(train_x1,train_x2,train_y1,train_y2,
+           test_x1,test_x2,test_y1,test_y2, 
+           cv1, fit1, cv2, fit2,
+           pred1, pred1_df, pred2, pred2_df)
+      } else { #for 1 dose
+        #format data
+        train_x1 = data_subset %>%
+          filter(model_group=="train") %>%
+          select(all_of(sig_list[[d]]))
+        train_y1 = data_subset %>%
+          filter(model_group=="train") %>%
+          select(surv_high)
+        test_x1 = data_subset %>%
+          filter(model_group=="test"&dose) %>%
+          select(all_of(sig_list[[d]]))
+        test_y1 = data_subset %>%
+          filter(model_group=="test") %>%
+          select(surv_high)
+        
+        #fit the models
+        cv1 = cv.glmnet(x = as.matrix(train_x1),
+                  y = as.matrix(train_y1), 
+                  alpha = alpha)
+        fit1 = glmnet(x = as.matrix(train_x1),
+                      y = as.matrix(train_y1), 
+                      alpha = alpha,
+                      lambda = cv1$lambda.min, 
+                      family = "binomial")
+        
+        #predict in the test set
+        pred1 = predict(fit1, newx = as.matrix(test_x1), 
+                        type = "response",type.measure="class")
+        pred1_df <- data.frame(predictions = pred1, 
+                           labels = as.matrix(test_y1))
+        colnames(pred1_df) = c("predictions", "labels")
+        
+        metrics = rbind(metrics, data.frame(
+                          drug = drugs[d],
+                          sig_n = length(sig_list[[d]]),
+                          dose_n = length(unique(data_subset$dose)),
+                          model = paste0("pen.logreg.",model_name),
+                          
+                          d1_auc = c(auc(roc(pred1_df$labels, pred1_df$predictions, 
+                                             quiet=TRUE))),
+                          d2_auc = NA))
+        rm(train_x1,train_y1,test_x1,test_y1,
+           cv1, fit1, pred1, pred1_df)
+      }#end if for doses
+    } else { #if the sig is 1 gene
+      print(paste(drugs[d], "sig is only 1 gene, skipping this regression."))
+      metrics = rbind(metrics, data.frame(
+                          drug = drugs[d],
+                          sig_n = length(sig_list[[d]]),
+                          dose_n = length(unique(data_subset$dose)),
+                          model = paste0("pen.logreg.",model_name),
+                          d1_auc = NA,
+                          d2_auc = NA))
+    } #end if for checking sig length
+  } #end for
+   return(metrics)
+}
+```
+
+
+## Wrapper 
+
+Combine all the above functions to run in one wrapper function.
+
+```{r}
+model_sigs = function(sig_type, sig_list, expr, surv){
+  print(Sys.time())
+  #measure spearman's rho
+  print("1/11 ---------- Linear Regression")
+  linreg = run_linreg(sig_list, expr, surv) #quick
+  print("2/11 ---------- Linear Ridge Regression")
+  lin_ridge = run_plinreg(sig_list, expr, surv, alpha=0) #quick
+  print("3/11 ---------- Linear Lasso Regression")
+  lin_lasso = run_plinreg(sig_list, expr, surv, alpha=1) #quick
+  print("4/11 ---------- Linear Elastic Net Regression")
+  lin_en = run_plinreg(sig_list, expr, surv, alpha=0.5) #quick
+  
+  #measure ROC's AUC
+  print("5/11 ---------- Logistic Regression")
+  logreg = run_logreg(sig_list, expr, surv) #slightly less quick
+  print("6/11 ---------- Logistic Ridge Regression")
+  log_ridge = run_plogreg(sig_list, expr, surv, alpha=0) #quick
+  print("7/11 ---------- Logistic Lasso Regression")
+  log_lasso = run_plogreg(sig_list, expr, surv, alpha=1) #quick
+  print("8/11 ---------- Logistic Elastic Net Regression")
+  log_en = run_plogreg(sig_list, expr, surv, alpha=0.5) #quick
+  print("9/11 ---------- SVM Linear Kernel")
+  svm_lin = run_svm(sig_list, expr, surv, kernel="linear") #takes a little while
+  # print("10/11 ---------- SVM Polynomial Kernel")
+  # svm_poly = run_svm(sig_list, expr, surv, kernel="polynomial") #takes HOURS
+  print("11/11 ---------- Random Forest")
+  rf = run_rf(sig_list, expr, surv) #not super long, but it says AUC of ALL sigs is 0.5?
+  
+  print("MODELING COMPLETE - Compiling results now.")
+  #merge results per metric
+  rho = rbind(rbind(rbind(linreg,lin_ridge), lin_lasso), lin_en)
+  auc = rbind(rbind(rbind(rbind(rbind(
+    logreg, log_ridge), log_lasso), log_en),
+    svm_lin), rf)
+    # svm_lin), svm_poly), rf)
+  
+  #label the types of signatures used
+  rho$sig_type = sig_type
+  auc$sig_type = sig_type
+  
+  results = list(rho = rho, auc = auc)
+  
+  print("RESULTS COMPILED.")
+  print(Sys.time())
+  
+  return(results)
+}
+```
+
+# Run All Models
+
+## Up sigs
+
+```{r}
+full_metrics = model_sigs(sig_type = "full_sigs",
+                          sig_list = full_sigs_up,
+                          expr = cts_norm,
+                          surv = dr)
+
+saveRDS(full_metrics, here("Data", "fullsig_model_metrics.rds"))
+
+#these 3 took 15 hours to run
+exp_sigs_metrics = model_sigs(sig_type = "exp_sigs",
+                          sig_list = exp_sigs_up,
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(exp_sigs_metrics, here("Data", "expsig_model_metrics.rds"))
+
+trimmed_sigs_metrics = model_sigs(sig_type = "trimmed_sigs",
+                          sig_list = trimmed_all_up,
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(trimmed_sigs_metrics, here("Data", "trimmedsig_model_metrics.rds"))
+
+trimmed_sigs_e_metrics = model_sigs(sig_type = "trimmed_sigs_e",
+                          sig_list = trimmed_e_all_up,
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(trimmed_sigs_e_metrics, here("Data", "trimmedsigExp_model_metrics.rds"))
+```
+
+
+## Updown sigs
+
+```{r}
+full_metrics_updown = model_sigs(sig_type = "full_sigs_updown",
+                          sig_list = full_sigs_updown,
+                          expr = cts_norm,
+                          surv = dr)
+
+saveRDS(full_metrics_updown, here("Data", "fullsig_updown_model_metrics.rds"))
+
+#these 3 took 15 hours to run
+exp_sigs_metrics_updown = model_sigs(sig_type = "exp_sigs_updown",
+                          sig_list = exp_sigs_updown,
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(exp_sigs_metrics_updown, here("Data", "expsig_updown_model_metrics.rds"))
+
+trimmed_sigs_metrics_updown = model_sigs(sig_type = "trimmed_sigs_updown",
+                          sig_list = trimmed_all_updown,
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(trimmed_sigs_metrics_updown, here("Data", "trimmedsig_updown_model_metrics.rds"))
+
+trimmed_sigs_e_metrics_updown = model_sigs(sig_type = "trimmed_sigs_e_updown",
+                          sig_list = trimmed_e_all_updown,
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(trimmed_sigs_e_metrics_updown, here("Data", "trimmedsigExp_updown_model_metrics.rds"))
+```
+
+
+
+# Plot Existing Results
+
+```{r}
+full_metrics = readRDS(here("Data", "fullsig_model_metrics.rds"))
+exp_sigs_metrics = readRDS(here("Data", "expsig_model_metrics.rds"))
+trimmed_sigs_metrics = readRDS(here("Data", "trimmedsig_model_metrics.rds"))
+trimmed_sigs_e_metrics = readRDS(here("Data", "trimmedsigExp_model_metrics.rds"))
+
+full_metrics_updown = readRDS(here("Data", "fullsig_updown_model_metrics.rds"))
+exp_sigs_metrics_updown = readRDS(here("Data", "expsig_updown_model_metrics.rds"))
+trimmed_sigs_metrics_updown = readRDS(here("Data", "trimmedsig_updown_model_metrics.rds"))
+trimmed_sigs_e_metrics_updown = readRDS(here("Data", "trimmedsigExp_updown_model_metrics.rds"))
+```
+
+## Spearman's Rho
+
+### Up sigs only
+
+```{r}
+rho = rbind(rbind(rbind(full_metrics$rho, exp_sigs_metrics$rho), trimmed_sigs_metrics$rho), trimmed_sigs_e_metrics$rho)
+rho = rho %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("pen.linreg.elastic.net", "pen.linreg.lasso",
+                                 "pen.linreg.ridge","linreg")),
+         sig_type=factor(sig_type, ordered=T,
+                         levels=c("full_sigs", "exp_sigs",
+                                  "trimmed_sigs", "trimmed_sigs_e")))
+
+rho_long = pivot_longer(rho,
+                        cols=c(d1_rho, d2_rho),
+                        names_to="dose",
+                        values_to="rho") %>%
+  select(-d1_p, -d2_p) %>%
+  mutate(dose = case_when(dose=="d1_rho"~"Dose1",
+                          dose=="d2_rho"~"Dose2"))
+```
+
+stratified by drug, sig type, and dose
+```{r}
+ggplot(rho_long, aes(y=model, x=rho, col=sig_type, shape=dose)) +
+  geom_point(alpha=0.7, size=3) +
+  facet_wrap(~drug) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  scale_shape_manual(values=c(17,19))+
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs.png"),
+       width=11, height=8)
+
+ggplot(rho_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)), #keep only the high doses 
+       aes(y=model, x=rho, col=sig_type)) +
+  geom_point(alpha=0.7, size=3, shape=19) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  facet_wrap(~drug) +
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_highdose.png"),
+       width=11, height=8)
+```
+
+without drug stratification
+```{r}
+ggplot(rho_long, aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_nodrugstrat.png"),
+       width=7, height=6)
+
+ggplot(rho_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)), #keep only the high doses , 
+       aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_nodrugstrat_highdose.png"),
+       width=7, height=6)
+```
+
+#### Statistical test
+just compare between extraction methods for the high doses
+```{r}
+rho_test = rho_long %>% 
+  filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1))
+
+unique(rho_test$sig_type)
+
+rho_p = data.frame(model = character(),
+                   comparison = character(),
+                   wilcox_p = numeric())
+
+n_models = length(unique(rho_test$model))
+
+for(m in 1:n_models){
+  cur_mod = unique(rho_test$model)[m]
+  cur_data = rho_test %>% filter(model==cur_mod)
+  
+  n_compare = factorial(length(unique(cur_data$sig_type)))/(factorial(2)*
+                                                        factorial(length(unique(
+                                                          cur_data$sig_type))-2))
+  sig_pairs = c("full_sigs-exp_sigs",
+                "full_sigs-trimmed_sigs",
+                "full_sigs-trimmed_sigs_e",
+                "exp_sigs-trimmed_sigs",
+                "exp_sigs-trimmed_sigs_e",
+                "trimmed_sigs-trimmed_sigs_e")
+  for(i in 1:n_compare){ #make each comparison
+    
+    rho_p = rbind(rho_p, data.frame(
+      model=cur_mod,
+      comparison = sig_pairs[i],
+      wilcox_p =  wilcox.test(x=(cur_data %>% filter(sig_type==
+                                                        str_split(sig_pairs[i], "-")[[1]][1]) %>%
+                   select(rho))$rho,
+            y=(cur_data %>% filter(sig_type==str_split(sig_pairs[i], "-")[[1]][2]) %>%
+                 select(rho))$rho,
+            alternative="two.sided", paired=FALSE)$p.value
+    ))
+  }
+}
+
+rho_p = rho_p %>%
+    mutate(signif = case_when(wilcox_p <= 0.05 ~ TRUE, TRUE~FALSE),
+           bonf_signif = case_when(wilcox_p <= 0.05/35 ~ TRUE, TRUE~FALSE))
+
+print(rho_p)
+```
+
+### Up+Down Sigs
+
+```{r}
+rho_ud = rbind(rbind(rbind(full_metrics_updown$rho, exp_sigs_metrics_updown$rho), 
+                     trimmed_sigs_metrics_updown$rho), trimmed_sigs_e_metrics_updown$rho)
+rho_ud = rho_ud %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("pen.linreg.elastic.net", "pen.linreg.lasso",
+                                 "pen.linreg.ridge","linreg")),
+         sig_type=factor(sig_type, ordered=T,
+                         levels=c("full_sigs_updown", "exp_sigs_updown",
+                                  "trimmed_sigs_updown", "trimmed_sigs_e_updown")))
+
+rho_ud_long = pivot_longer(rho_ud,
+                        cols=c(d1_rho, d2_rho),
+                        names_to="dose",
+                        values_to="rho") %>%
+  select(-d1_p, -d2_p) %>%
+  mutate(dose = case_when(dose=="d1_rho"~"Dose1",
+                          dose=="d2_rho"~"Dose2"))
+```
+
+stratified by drug, sig type, and dose
+```{r}
+ggplot(rho_ud_long, aes(y=model, x=rho, col=sig_type, shape=dose)) +
+  geom_point(alpha=0.7, size=3) +
+  facet_wrap(~drug) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  scale_shape_manual(values=c(17,19))+
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_updown.png"),
+       width=11, height=8)
+
+ggplot(rho_ud_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)), #keep only the high doses 
+       aes(y=model, x=rho, col=sig_type)) +
+  geom_point(alpha=0.7, size=3, shape=19) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  facet_wrap(~drug) +
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_highdose_updown.png"),
+       width=11, height=8)
+```
+
+without drug stratification
+```{r}
+ggplot(rho_ud_long, aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_nodrugstrat_updown.png"),
+       width=7, height=6)
+
+ggplot(rho_ud_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)), #keep only the high doses , 
+       aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_all_sigs_nodrugstrat_highdose_updown.png"),
+       width=7, height=6)
+```
+
+#### Statistical test
+
+compare between extraction methods for the high doses
+```{r}
+rho_test = rho_ud_long %>% 
+  filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1))
+
+unique(rho_test$sig_type)
+
+rho_p = data.frame(model = character(),
+                   comparison = character(),
+                   wilcox_p = numeric())
+
+n_models = length(unique(rho_test$model))
+
+for(m in 1:n_models){
+  cur_mod = unique(rho_test$model)[m]
+  cur_data = rho_test %>% filter(model==cur_mod)
+  
+  n_compare = factorial(length(unique(cur_data$sig_type)))/(factorial(2)*
+                                                        factorial(length(unique(
+                                                          cur_data$sig_type))-2))
+  sig_pairs = c("full_sigs_updown-exp_sigs_updown",
+                "full_sigs_updown-trimmed_sigs_updown",
+                "full_sigs_updown-trimmed_sigs_e_updown",
+                "exp_sigs_updown-trimmed_sigs_updown",
+                "exp_sigs_updown-trimmed_sigs_e_updown",
+                "trimmed_sigs_updown-trimmed_sigs_e_updown")
+  for(i in 1:n_compare){ #make each comparison
+    
+    rho_p = rbind(rho_p, data.frame(
+      model=cur_mod,
+      comparison = sig_pairs[i],
+      wilcox_p =  wilcox.test(x=(cur_data %>% filter(sig_type==
+                                                        str_split(sig_pairs[i], "-")[[1]][1]) %>%
+                   select(rho))$rho,
+            y=(cur_data %>% filter(sig_type==str_split(sig_pairs[i], "-")[[1]][2]) %>%
+                 select(rho))$rho,
+            alternative="two.sided", paired=FALSE)$p.value
+    ))
+  }
+}
+
+rho_p = rho_p %>%
+    mutate(signif = case_when(wilcox_p <= 0.05 ~ TRUE, TRUE~FALSE),
+           bonf_signif = case_when(wilcox_p <= 0.05/35 ~ TRUE, TRUE~FALSE))
+
+View(rho_p)
+```
+
+### Compare Up vs Updown
+
+```{r}
+rho_comp = rbind(rho_long, rho_ud_long)
+
+#we'll just compare performance for the high doses
+ggplot(rho_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="full_sigs" | sig_type == "full_sigs_updown"),
+       aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#8ecae6")) +
+  scale_color_manual(values=c("#0b2545", "#219ebc")) +
+  labs(x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")+
+
+ggplot(rho_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="exp_sigs" | sig_type == "exp_sigs_updown"),
+       aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#9a031e", "#e63946")) +
+  scale_color_manual(values=c("#38040e", "#9e2a2b")) +
+  labs(x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")+
+
+ggplot(rho_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="trimmed_sigs" | sig_type == "trimmed_sigs_updown"),
+       aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#38a3a5", "#cbf3f0")) +
+  scale_color_manual(values=c("#003249", "#2ec4b6")) +
+  labs(x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")+
+
+ggplot(rho_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="trimmed_sigs_e" | sig_type == "trimmed_sigs_e_updown"),
+       aes(y=model, x=rho, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#ff5a5f", "#eaac8b")) +
+  scale_color_manual(values=c("#8d0801", "#f95738")) +
+  labs(x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top") +
+  
+  plot_annotation(title="Predictive Models Using Sig Genes",
+                  subtitle="To Predict % Survival at a High Dose")
+
+ggsave(here("Figures", "Signatures", "Modeling", "spearmans_rho_compare_up-updown.png"),
+       width=9, height=7)
+```
+
+#### Statistical Test
+
+```{r}
+rho_test = rho_comp %>% 
+  filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1))
+
+unique(rho_test$sig_type)
+
+rho_p = data.frame(model = character(),
+                   comparison = character(),
+                   wilcox_p = numeric())
+
+n_models = length(unique(rho_test$model))
+
+for(m in 1:n_models){
+  cur_mod = unique(rho_test$model)[m]
+  cur_data = rho_test %>% filter(model==cur_mod)
+  
+  sig_pairs = c("full_sigs-full_sigs_updown",
+                "exp_sigs-exp_sigs_updown",
+                "trimmed_sigs-trimmed_sigs_updown",
+                "trimmed_sigs_e-trimmed_sigs_e_updown")
+  
+  for(i in 1:length(sig_pairs)){ #make each comparison
+    
+    rho_p = rbind(rho_p, data.frame(
+      model=cur_mod,
+      comparison = sig_pairs[i],
+      wilcox_p =  wilcox.test(x=(cur_data %>% filter(sig_type==
+                                                        str_split(sig_pairs[i], "-")[[1]][1]) %>%
+                   select(rho))$rho,
+            y=(cur_data %>% filter(sig_type==str_split(sig_pairs[i], "-")[[1]][2]) %>%
+                 select(rho))$rho,
+            alternative="two.sided", paired=FALSE)$p.value
+    ))
+  }
+}
+
+rho_p = rho_p %>%
+    mutate(signif = case_when(wilcox_p <= 0.05 ~ TRUE, TRUE~FALSE),
+           bonf_signif = case_when(wilcox_p <= 0.05/35 ~ TRUE, TRUE~FALSE))
+
+View(rho_p)
+```
+
+
+
+## AUC
+
+### Up sigs only
+
+```{r}
+auc = rbind(rbind(rbind(full_metrics$auc, exp_sigs_metrics$auc), trimmed_sigs_metrics$auc), trimmed_sigs_e_metrics$auc)
+auc = auc %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("rf", "svm_pol", "svm_lin",
+                                 "pen.logreg.elastic.net", "pen.logreg.lasso",
+                                 "pen.logreg.ridge", "logreg")),
+         sig_type=factor(sig_type, ordered=T,
+                         levels=c("full_sigs", "exp_sigs",
+                                  "trimmed_sigs", "trimmed_sigs_e")))
+
+auc_long = pivot_longer(auc,
+                        cols=c(d1_auc, d2_auc),
+                        names_to="dose",
+                        values_to="auc") %>%
+  mutate(dose = case_when(dose=="d1_auc"~"Dose1",
+                          dose=="d2_auc"~"Dose2"))
+
+
+ggplot(auc_long %>% filter(model!="svm_pol"),
+       aes(y=model, x=auc, col=sig_type, shape=dose)) +
+  geom_point(alpha=0.7, size=3) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  facet_wrap(~drug) +
+  scale_shape_manual(values=c(17,19))+
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs.png"),
+       width=11, height=9)
+
+ggplot(auc_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>%
+         filter(model!="svm_pol"), #keep only the high doses 
+       aes(y=model, x=auc, col=sig_type)) +
+  geom_point(alpha=0.7, size=3, shape=19) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  facet_wrap(~drug) +
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_highdose.png"),
+       width=11, height=9)
+```
+
+without drug stratification
+```{r}
+ggplot(auc_long %>% filter(model!="svm_pol"),
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_nodrugstrat.png"),
+       width=7, height=6)
+
+ggplot(auc_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>%
+         filter(model!="svm_pol"), #keep only the high doses , 
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_nodrugstrat_highdose.png"),
+       width=7, height=6)
+```
+
+#### Statistical test
+just compare between extraction methods for the high doses
+```{r}
+auc_test = auc_long %>% 
+  filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1))
+
+auc_p = data.frame(model = character(),
+                   comparison = character(),
+                   wilcox_p = numeric())
+
+n_models = length(unique(auc_test$model))
+
+for(m in 1:n_models){
+  cur_mod = unique(auc_test$model)[m]
+  cur_data = auc_test %>% filter(model==cur_mod)
+  
+  n_compare = factorial(length(unique(cur_data$sig_type)))/(factorial(2)*
+                                                        factorial(length(unique(
+                                                          cur_data$sig_type))-2))
+  sig_pairs = c("full_sigs-exp_sigs",
+                "full_sigs-trimmed_sigs",
+                "full_sigs-trimmed_sigs_e",
+                "exp_sigs-trimmed_sigs",
+                "exp_sigs-trimmed_sigs_e",
+                "trimmed_sigs-trimmed_sigs_e")
+  for(i in 1:n_compare){ #make each comparison
+    
+    auc_p = rbind(auc_p, data.frame(
+      model=cur_mod,
+      comparison = sig_pairs[i],
+      wilcox_p = wilcox.test(x=(cur_data %>% filter(sig_type==
+                                                        str_split(sig_pairs[i], "-")[[1]][1]) %>%
+                   select(auc))$auc,
+            y=(cur_data %>% filter(sig_type==str_split(sig_pairs[i], "-")[[1]][2]) %>%
+                 select(auc))$auc,
+            alternative="two.sided", paired=FALSE)$p.value
+    ))
+  }
+}
+
+auc_p = auc_p %>%
+    mutate(signif = case_when(wilcox_p <= 0.05 ~ TRUE, TRUE~FALSE),
+           bonf_signif = case_when(wilcox_p <= 0.05/35 ~ TRUE, TRUE~FALSE))
+
+
+print(auc_p)
+
+```
+
+### Up+Down sigs
+
+```{r}
+auc_ud = rbind(rbind(rbind(full_metrics_updown$auc, exp_sigs_metrics_updown$auc),
+                     trimmed_sigs_metrics_updown$auc), trimmed_sigs_e_metrics_updown$auc)
+auc_ud = auc_ud %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("rf", "svm_pol", "svm_lin",
+                                 "pen.logreg.elastic.net", "pen.logreg.lasso",
+                                 "pen.logreg.ridge", "logreg")),
+         sig_type=factor(sig_type, ordered=T,
+                         levels=c("full_sigs_updown", "exp_sigs_updown",
+                                  "trimmed_sigs_updown", "trimmed_sigs_e_updown")))
+
+auc_ud_long = pivot_longer(auc_ud,
+                        cols=c(d1_auc, d2_auc),
+                        names_to="dose",
+                        values_to="auc") %>%
+  mutate(dose = case_when(dose=="d1_auc"~"Dose1",
+                          dose=="d2_auc"~"Dose2"))
+
+
+ggplot(auc_ud_long, aes(y=model, x=auc, col=sig_type, shape=dose)) +
+  geom_point(alpha=0.7, size=3) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  facet_wrap(~drug) +
+  scale_shape_manual(values=c(17,19))+
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_updown.png"),
+       width=11, height=9)
+
+ggplot(auc_ud_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)), #keep only the high doses 
+       aes(y=model, x=auc, col=sig_type)) +
+  geom_point(alpha=0.7, size=3, shape=19) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  facet_wrap(~drug) +
+  scale_color_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_highdose_updown.png"),
+       width=11, height=9)
+```
+
+without drug stratification
+```{r}
+ggplot(auc_ud_long, aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_nodrugstrat_updown.png"),
+       width=7, height=6)
+
+ggplot(auc_ud_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)), #keep only the high doses , 
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#9a031e", "#38a3a5", "#ff5a5f")) +
+  scale_color_manual(values=c("#0b2545", "#38040e", "#003249", "#8d0801")) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_all_sigs_nodrugstrat_highdose_updown.png"),
+       width=7, height=6)
+```
+
+#### Statistical test
+just compare between extraction methods for the high doses
+```{r}
+auc_test = auc_ud_long %>% 
+  filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1))
+
+auc_p = data.frame(model = character(),
+                   comparison = character(),
+                   wilcox_p = numeric())
+
+n_models = length(unique(auc_test$model))
+
+for(m in 1:n_models){
+  cur_mod = unique(auc_test$model)[m]
+  cur_data = auc_test %>% filter(model==cur_mod)
+  
+  n_compare = factorial(length(unique(cur_data$sig_type)))/(factorial(2)*
+                                                        factorial(length(unique(
+                                                          cur_data$sig_type))-2))
+  sig_pairs = c("full_sigs_updown-exp_sigs_updown",
+                "full_sigs_updown-trimmed_sigs_updown",
+                "full_sigs_updown-trimmed_sigs_e_updown",
+                "exp_sigs_updown-trimmed_sigs_updown",
+                "exp_sigs_updown-trimmed_sigs_e_updown",
+                "trimmed_sigs_updown-trimmed_sigs_e_updown")
+  for(i in 1:n_compare){ #make each comparison
+    
+    auc_p = rbind(auc_p, data.frame(
+      model=cur_mod,
+      comparison = sig_pairs[i],
+      wilcox_p = wilcox.test(x=(cur_data %>% filter(sig_type==
+                                                        str_split(sig_pairs[i], "-")[[1]][1]) %>%
+                   select(auc))$auc,
+            y=(cur_data %>% filter(sig_type==str_split(sig_pairs[i], "-")[[1]][2]) %>%
+                 select(auc))$auc,
+            alternative="two.sided", paired=FALSE)$p.value
+    ))
+  }
+}
+
+auc_p = auc_p %>%
+    mutate(signif = case_when(wilcox_p <= 0.05 ~ TRUE, TRUE~FALSE),
+           bonf_signif = case_when(wilcox_p <= 0.05/35 ~ TRUE, TRUE~FALSE))
+
+
+View(auc_p)
+```
+
+
+### Compare Up vs Updown
+
+```{r}
+auc_comp = rbind(auc_long, auc_ud_long) %>%
+  filter(model != "svm_pol")
+
+#we'll just compare performance for the high doses
+ggplot(auc_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="full_sigs" | sig_type == "full_sigs_updown"),
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#22577a", "#8ecae6")) +
+  scale_color_manual(values=c("#0b2545", "#219ebc")) +
+  labs(x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")+
+
+ggplot(auc_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="exp_sigs" | sig_type == "exp_sigs_updown"),
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#9a031e", "#e63946")) +
+  scale_color_manual(values=c("#38040e", "#9e2a2b")) +
+  labs(x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")+
+
+ggplot(auc_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="trimmed_sigs" | sig_type == "trimmed_sigs_updown"),
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#38a3a5", "#cbf3f0")) +
+  scale_color_manual(values=c("#003249", "#2ec4b6")) +
+  labs(x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top")+
+
+ggplot(auc_comp %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>% #keep only the high doses , 
+       filter(sig_type=="trimmed_sigs_e" | sig_type == "trimmed_sigs_e_updown"),
+       aes(y=model, x=auc, fill=sig_type,col=sig_type)) +
+  geom_boxplot(alpha=0.7, size=1) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  theme(text=element_text(size=12),
+        axis.text=element_text(size=10)) +
+  scale_shape_manual(values=c(17,19))+
+  scale_fill_manual(values=c("#ff5a5f", "#eaac8b")) +
+  scale_color_manual(values=c("#8d0801", "#f95738")) +
+  labs(x="AUC", y="Model",
+       col = "Signature Type",
+       fill="Signature Type",
+       shape="Dose")+
+  theme(legend.position="top") +
+  
+  plot_annotation(title="Predictive Models Using Sig Genes",
+                  subtitle="To Predict % Survival at a High Dose")
+
+ggsave(here("Figures", "Signatures", "Modeling", "auc_compare_up-updown.png"),
+       width=9, height=7)
+```
+
+#### Statistical Test
+
+```{r}
+auc_test = auc_comp %>% 
+  filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>%
+  filter(model != "svm_pol")
+
+unique(auc_test$sig_type)
+
+auc_p = data.frame(model = character(),
+                   comparison = character(),
+                   wilcox_p = numeric())
+
+n_models = length(unique(auc_test$model))
+
+for(m in 1:n_models){
+  cur_mod = unique(auc_test$model)[m]
+  cur_data = auc_test %>% filter(model==cur_mod)
+  
+  sig_pairs = c("full_sigs-full_sigs_updown",
+                "exp_sigs-exp_sigs_updown",
+                "trimmed_sigs-trimmed_sigs_updown",
+                "trimmed_sigs_e-trimmed_sigs_e_updown")
+  
+  for(i in 1:length(sig_pairs)){ #make each comparison
+    
+    auc_p = rbind(auc_p, data.frame(
+      model=cur_mod,
+      comparison = sig_pairs[i],
+      wilcox_p =  wilcox.test(x=(cur_data %>% filter(sig_type==
+                                                        str_split(sig_pairs[i], "-")[[1]][1]) %>%
+                   select(auc))$auc,
+            y=(cur_data %>% filter(sig_type==str_split(sig_pairs[i], "-")[[1]][2]) %>%
+                 select(auc))$auc,
+            alternative="two.sided", paired=FALSE)$p.value
+    ))
+  }
+}
+
+auc_p = auc_p %>%
+    mutate(signif = case_when(wilcox_p <= 0.05 ~ TRUE, TRUE~FALSE),
+           bonf_signif = case_when(wilcox_p <= 0.05/35 ~ TRUE, TRUE~FALSE))
+
+View(auc_p)
+```
+
+
+
+
+# Null Bootstrap
+
+```{r}
+n=200 #number of boostraps
+```
+
+
+## Generate Random Signatures
+
+```{r}
+create_null_sigs = function(og_sigs, n){
+  sig_names = names(og_sigs)
+  genes = rownames(cts_norm)
+  set.seed(323)
+  
+  null_sigs = list()
+  for(i in 1:length(sig_names)){ #go through all original sigs
+    
+    cur_sig_length = length(og_sigs[[i]])
+    cur_sig_list = list()
+    
+    for(j in 1:n){ #create n null sigs for each existing sig
+      
+      newsig = sample(genes, cur_sig_length)
+      cur_sig_list[[j]] = newsig
+      names(cur_sig_list)[j] = paste0(sig_names[i],"_null_sig", j)
+      
+    }
+    null_sigs = c(null_sigs, cur_sig_list)
+  }
+  
+  return(null_sigs)
+}
+```
+
+```{r}
+# full_sigs_null_metrics = model_sigs(sig_type = "full_sigs_null",
+#                           sig_list = create_null_sigs(full_sigs, n),
+#                           expr = cts_norm,
+#                           surv = dr)
+# exp_sigs_null_metrics = model_sigs(sig_type = "rxp_sigs_null",
+#                           sig_list = create_null_sigs(exp_sigs, n),
+#                           expr = cts_norm,
+#                           surv = dr)
+trim_sigs_null_metrics = model_sigs(sig_type = "trimmed_sigs_null",
+                          sig_list = create_null_sigs(trimmed_sigs, n),
+                          expr = cts_norm,
+                          surv = dr)
+saveRDS(trim_sigs_null_metrics, here("Data", "Sequencing", paste0("trim_sig_null_model_metrics_", n, ".rds")))
+# trim_sigs_e_null_metrics = model_sigs(sig_type = "trimmed_sigs_e_null",
+#                           sig_list = create_null_sigs(trimmed_sigs_e, n),
+#                           expr = cts_norm,
+#                           surv = dr)
+```
+
+```{r}
+trim_sigs_null_metrics = readRDS(here("Data", "Sequencing", paste0("trim_sig_null_model_metrics_", n, ".rds")))
+```
+
+## Statistical Test (Permutation test/Empirical p-value)
+
+```{r}
+stat_test = function(real_df, null_df, metric=c("rho", "auc")){
+  
+  drugs = unique(real_df$drug)
+  models = unique(real_df$model)
+  results = data.frame(drug=character(),
+                       sig_n=numeric(),
+                       model=character(),
+                       p.val = numeric()
+                       )
+  if(metric=="rho"){
+    for(d in 1:length(drugs)){
+      for(m in 1:length(models)){
+        real_rho = (real_df %>% filter(drug==drugs[d] & model==models[m]))$rho
+        null_rho = na.omit(null_df %>% filter(drug==drugs[d] & model==models[m]))$rho
+        
+        #one-sided p-val
+        results = rbind(results, data.frame(
+                        drug=drugs[d],
+                         sig_n=unique(real_df$sig_n[which(real_df$drug==drugs[d])]),
+                         model=models[m],
+                         p.val = (sum(null_rho >= real_rho) + 1) / (length(null_rho) + 1)
+                         ))
+        
+      }
+    }
+  } else if (metric=="auc"){
+    for(d in 1:length(drugs)){
+      for(m in 1:length(models)){
+        real_auc = (real_df %>% filter(drug==drugs[d] & model==models[m]))$auc
+        null_auc = na.omit(null_df %>% filter(drug==drugs[d] & model==models[m]))$auc
+        
+        #one-sided p-val
+        results = rbind(results, data.frame(
+                        drug=drugs[d],
+                         sig_n=unique(real_df$sig_n[which(real_df$drug==drugs[d])]),
+                         model=models[m],
+                         p.val = (sum(null_auc >= real_auc) + 1) / (length(null_auc) + 1) #empirical p-val
+                         ))
+        
+      }
+    }
+  } else {
+    print("ERROR -- metric type not defined")
+  }
+  return(results)
+}
+```
+
+## Spearman's Rho
+
+format data
+```{r}
+rho_trim = trimmed_sigs_metrics$rho %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("pen.linreg.elastic.net", "pen.linreg.lasso",
+                                 "pen.linreg.ridge","linreg")),
+         sig_type=factor(sig_type))
+
+rho_null = trim_sigs_null_metrics$rho %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("pen.linreg.elastic.net", "pen.linreg.lasso",
+                                 "pen.linreg.ridge","linreg")),
+         sig_type=factor(sig_type))
+
+rho_trim_long = pivot_longer(rho_trim,
+                        cols=c(d1_rho, d2_rho),
+                        names_to="dose",
+                        values_to="rho") %>%
+  select(-d1_p, -d2_p) %>%
+  mutate(dose = case_when(dose=="d1_rho"~"Dose1",
+                          dose=="d2_rho"~"Dose2"))
+rho_trim_long$sig_id = "trimmed_sig"
+rho_null_long = pivot_longer(rho_null,
+                        cols=c(d1_rho, d2_rho),
+                        names_to="dose",
+                        values_to="rho") %>%
+  select(-d1_p, -d2_p) %>%
+  mutate(dose = case_when(dose=="d1_rho"~"Dose1",
+                          dose=="d2_rho"~"Dose2"))
+rho_null_long[c('drug', 'sig_id')] <- str_split_fixed(rho_null_long$drug, '_null_', 2)
+
+colnames(rho_null_long) == colnames(rho_trim_long)
+```
+
+significance tests (empirical p-value/permutation test)
+```{r}
+rho_p = stat_test(real_df = rho_trim_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)),
+                  null_df = rho_null_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)),
+                  metric="rho") %>%
+  mutate(fdr.p = p.adjust(p.val, method="BH"),
+         signif = case_when(p.val <= 0.05 ~ TRUE, TRUE~FALSE),
+         fdr.signif = case_when(fdr.p <= 0.05 ~ TRUE, TRUE~FALSE)) #label if statistically significant
+
+#merge this data (for the high dose only)
+rho_trim_long_hd = rho_trim_long %>% 
+                 filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>%
+                 left_join(rho_p, by=c("drug", "model"))
+```
+
+plot
+```{r}
+ggplot(rho_null_long, aes(x=rho, y=model)) +
+  geom_violin(fill="#e3d5ca", col="#6c584c") +
+  geom_boxplot(fill="#d6ccc2", col="#6c584c", width=0.2) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  geom_point(data=rho_trim_long, 
+             aes(x=rho, y=model, 
+                 shape=dose, col=sig_type),
+             size=3, alpha=0.8) +
+  scale_color_manual(values="#38a3a5") +
+  scale_shape_manual(values=c(17, 19)) +
+  facet_wrap(~drug) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_trimmed_sigs_null_dist.png"),
+       width=11, height=8)
+
+ggplot(rho_null_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)),
+       aes(x=rho, y=model)) +
+  geom_violin(fill="#e3d5ca", col="#6c584c") +
+  geom_boxplot(fill="#d6ccc2", col="#6c584c", width=0.2) +
+  geom_vline(xintercept=0, alpha=0.5, col="#6c584c") +
+  
+  geom_point(data=rho_trim_long_hd, aes(x=rho, y=model, 
+                 shape=dose, col=sig_type),
+             size=3, shape=19, alpha=0.8) +
+  scale_color_manual(values="#38a3a5") +
+  
+  geom_text(data = rho_trim_long_hd %>% #standard signif
+              filter(signif == TRUE),
+            aes(x = 0.9, y = model),
+            label = "*", color = "black", size = 9, vjust=0.75) +
+
+  facet_wrap(~drug) +
+  theme(legend.positon="none") +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="Spearman's Rho", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "spearmans_rho_trimmed_sigs_null_dist_highdose.png"),
+       width=11, height=8)
+```
+
+
+## AUC
+
+format data
+```{r}
+auc_trim = trimmed_sigs_metrics$auc %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("rf", "svm_pol", "svm_lin",
+                                 "pen.logreg.elastic.net", "pen.logreg.lasso",
+                                 "pen.logreg.ridge", "logreg")),
+         sig_type=factor(sig_type))
+auc_null = trim_sigs_null_metrics$auc %>%
+  mutate(model = factor(model, ordered=TRUE,
+                        levels=c("rf", "svm_pol", "svm_lin",
+                                 "pen.logreg.elastic.net", "pen.logreg.lasso",
+                                 "pen.logreg.ridge", "logreg")),
+         sig_type=factor(sig_type))
+
+auc_trim_long = pivot_longer(auc_trim,
+                        cols=c(d1_auc, d2_auc),
+                        names_to="dose",
+                        values_to="auc") %>%
+  mutate(dose = case_when(dose=="d1_auc"~"Dose1",
+                          dose=="d2_auc"~"Dose2"))
+auc_trim_long$sig_id = "trimmed_sig"
+auc_null_long = pivot_longer(auc_null,
+                        cols=c(d1_auc, d2_auc),
+                        names_to="dose",
+                        values_to="auc") %>%
+  mutate(dose = case_when(dose=="d1_auc"~"Dose1",
+                          dose=="d2_auc"~"Dose2"))
+auc_null_long[c('drug', 'sig_id')] <- str_split_fixed(auc_null_long$drug, '_null_', 2)
+
+colnames(auc_null_long) == colnames(auc_trim_long)
+```
+
+statistical test
+```{r}
+auc_p = stat_test(real_df = auc_trim_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)),
+                  null_df = auc_null_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)),
+                  metric="auc") %>%
+  mutate(fdr.p = p.adjust(p.val, method="BH"),
+         signif = case_when(p.val <= 0.05 ~ TRUE, TRUE~FALSE),
+         fdr.signif = case_when(fdr.p <= 0.05 ~ TRUE, TRUE~FALSE)) #label if statistically significant
+
+#merge this data (for the high dose only)
+auc_trim_long_hd = auc_trim_long %>% 
+                 filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)) %>%
+                 left_join(auc_p, by=c("drug", "model"))
+```
+
+plot
+```{r}
+ggplot(auc_null_long, aes(x=auc, y=model)) +
+  geom_violin(fill="#e3d5ca", col="#6c584c") +
+  geom_boxplot(fill="#d6ccc2", col="#6c584c", width=0.2) +
+  geom_point(data=auc_trim_long, 
+             aes(x=auc, y=model, 
+                 shape=dose, col=sig_type),
+             size=3, alpha=0.8) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  scale_color_manual(values="#38a3a5") +
+  scale_shape_manual(values=c(17, 19)) +
+  facet_wrap(~drug) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_trimmed_sigs_null_dist.png"),
+       width=11, height=9)
+
+ggplot(auc_null_long %>% filter((dose=="Dose2"&dose_n==2) | (dose=="Dose1"&dose_n==1)),
+       aes(x=auc, y=model)) +
+  geom_violin(fill="#e3d5ca", col="#6c584c") +
+  geom_boxplot(fill="#d6ccc2", col="#6c584c", width=0.2) +
+  geom_point(data=auc_trim_long_hd, 
+             aes(x=auc, y=model, 
+                 shape=dose, col=sig_type),
+             size=3, shape=19, alpha=0.8) +
+  geom_vline(xintercept=0.5, alpha=0.5, col="#6c584c") +
+  scale_color_manual(values="#38a3a5") +
+  
+  geom_text(data = auc_trim_long_hd %>% #standard signif
+              filter(signif == TRUE),
+            aes(x = 1, y = model),
+            label = "*", color = "black", size = 9, vjust=0.75) +
+
+  theme(legend.positon="none") +
+  facet_wrap(~drug) +
+  labs(title="Predictive Models Using Sig Genes",
+       subtitle="To Predict % Survival at a High Dose",
+       x="AUC", y="Model",
+       col = "Signature Type",
+       shape="Dose")
+ggsave(here("Figures", "Signatures", "Modeling", 
+            "auc_trimmed_sigs_null_dist_highdose.png"),
+       width=11, height=9)
+```
+
+
+## Identify statistically validated (within-training data) signatures
+
+```{r}
+all_p.val = rbind(rho_p, auc_p)
+
+n_models = length(unique(all_p.val$model)) -1 #dont count svm poly
+
+all_p = all_p.val %>%
+  group_by(drug, sig_n) %>%
+  summarize(n_signif = sum(signif, na.rm = TRUE)) %>%
+  mutate(pct_signif = round((n_signif / n_models)*100, 0)) %>%
+  select(drug, sig_n, 
+         n_signif, pct_signif)
+
+all_p = all_p[order(all_p$n_signif, decreasing = TRUE),]
+
+View(all_p)
+
+colnames(all_p) = c("Drug", "# Genes", 
+                    "# Significant", "% Significant")
+
+openxlsx::write.xlsx(all_p, here("Data", "trim_sig_num_models_signif.xlsx"))
+
+#how many models DIDNT yield any significance ANYWHERE
+length(unique(all_p.val$drug)) - nrow(all_p) #none! nice!
+```
+
+## Effect Size (z-score)
+
+calculate for rho
+```{r}
+rho_null = trim_sigs_null_metrics$rho %>%
+  mutate(drug_group = str_extract(drug, "^[^_]+")) %>%
+  mutate(hd_rho = case_when(dose_n==1~d1_rho, #only use the high doses
+                            dose_n==2~d2_rho))
+
+rho_real = trimmed_sigs_metrics$rho %>%
+  mutate(hd_rho = case_when(dose_n==1~d1_rho,#only use the high doses
+                            dose_n==2~d2_rho))
+
+rho_null_stats <- rho_null %>%
+  filter(!is.na(hd_rho)) %>%
+  group_by(drug_group, model) %>%
+  summarise(
+    null_mean = mean(hd_rho),
+    null_sd = sd(hd_rho),
+    .groups = "drop"
+  )
+
+# Step 2: Join these stats to the real results
+rho_real_z <- rho_real %>%
+  left_join(rho_null_stats, by = c("drug" = "drug_group", "model")) %>%
+  mutate(
+    z_score = (hd_rho - null_mean) / null_sd
+  )
+
+plot_z1 = pivot_wider(rho_real_z, 
+                     id_cols=drug, 
+                     names_from=model,
+                     values_from = z_score)
+plot_z1 = plot_z[order(plot_z1$linreg, decreasing = T),]
+```
+
+calculate for auc
+```{r}
+auc_null = trim_sigs_null_metrics$auc %>%
+  mutate(drug_group = str_extract(drug, "^[^_]+")) %>%
+  mutate(hd_auc = case_when(dose_n==1~d1_auc, #only use the high doses
+                            dose_n==2~d2_auc))
+
+auc_real = trimmed_sigs_metrics$auc %>%
+  mutate(hd_auc = case_when(dose_n==1~d1_auc,#only use the high doses
+                            dose_n==2~d2_auc))
+
+auc_null_stats <- auc_null %>%
+  filter(!is.na(hd_auc)) %>%
+  group_by(drug_group, model) %>%
+  summarise(
+    null_mean = mean(hd_auc),
+    null_sd = sd(hd_auc),
+    .groups = "drop"
+  )
+
+# Step 2: Join these stats to the real results
+auc_real_z <- auc_real %>%
+  left_join(auc_null_stats, by = c("drug" = "drug_group", "model")) %>%
+  mutate(
+    z_score = (hd_auc - null_mean) / null_sd
+  )
+
+plot_z2 = pivot_wider(auc_real_z, 
+                     id_cols=drug, 
+                     names_from=model,
+                     values_from = z_score)
+```
+
+
+```{r}
+#combine rho and auc effect sizes
+plot_z = full_join(plot_z1, plot_z2,
+                   by="drug")
+
+plot_z = plot_z %>% select(-svm_pol) #rm the one col with just NAs
+drugs = plot_z$drug
+plot_z = as.matrix(plot_z)
+rownames(plot_z) = drugs
+plot_z = plot_z[,-1]
+class(plot_z) = c("numeric")
+plot_z = plot_z[order(plot_z[,1], decreasing=TRUE),]
+colnames(plot_z) = c("Linear Regression", "Ridge Linear Regr.", "Lasso Linear Regr.", 
+                     "Elastic Net Linear Regr.", "Random Forest", "Logistic Regression",
+                     "Ridge Logistic Regr.", "Lasso Logistic Regr.", 
+                     "Elastic Net Logistic Regr.", "SVM (Linear Kernel)")
+
+#add row annotations for sig lengths
+row_ann = unique(rho_real %>% select(drug, sig_n))
+p_ann = all_p %>% select(drug, pct_signif) #number of stat significant models
+row_ann = full_join(row_ann, p_ann, by="drug")
+rows = row_ann$drug
+row_ann = as.matrix(row_ann[,-1])
+rownames(row_ann) = rows
+colnames(row_ann) = c("Sig_Length", "Pct_Signif")
+rm(rows, p_ann)
+
+ann_colors = list(
+  Sig_Length = colorRampPalette(c("lightyellow", "orange", "red"))(100),
+  Pct_Signif = colorRampPalette(c("white","#ffccd5", "#ff8fa3", "#ff4d6d"))(100)
+)
+
+#actually, reorder the main heatmap by decreasing % significant
+row_order = p_ann$drug
+plot_z = plot_z[c(row_order),]
+
+
+pheatmap::pheatmap(plot_z,
+                   annotation_row = as.data.frame(row_ann),
+                   annotation_colors = ann_colors,
+                   color=colorRampPalette(c("#6a994e", "#a7c957",
+                                            "white",
+                                            "#a8dadc", "#168aad", "#457b9d"))(100),
+                   na_col="gray",
+                   cluster_rows=F, cluster_cols=T,
+                   angle_col=315,
+                   main = "Signature Effect Size Relative to Null",
+                   filename=here("Figures", "Signatures", "Modeling",
+                                 "effect_size_to_null_clustered.png"),
+                   width=6, height=7)
+
+# plot_z = plot_z[,c(1:4, 6:9, 10, 5)]
+pheatmap::pheatmap(plot_z,
+                   annotation_row = as.data.frame(row_ann),
+                   annotation_colors = ann_colors,
+                   color=colorRampPalette(c("#6a994e", "#a7c957",
+                                            "white",
+                                            "#a8dadc", "#168aad", "#457b9d"))(100),
+                   na_col="gray",
+                   cluster_rows=F, cluster_cols=F,
+                   angle_col=315,
+                   main = "Signature Effect Size Relative to Null",
+                   filename=here("Figures", "Signatures", "Modeling",
+                                 "effect_size_to_null.png"),
+                   width=5.5, height=5.5)
+```

@@ -1,0 +1,4 @@
+Proportion_above_threshold	NA proportion
+GRTP1	1	0
+RAPGEFL1	1	0
+ZNF876P	1	0

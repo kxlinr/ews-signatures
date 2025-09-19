@@ -1,0 +1,158 @@
+---
+title: "test"
+author: "Kristi Lin-Rahardja"
+date: "2023-09-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen = 99999)
+```
+
+```{r}
+library(bbmle)
+```
+
+
+```{r}
+df=data.frame(matrix(nrow=15,ncol=2))
+
+colnames(df)=c("surv","dose")
+
+df$dose = (unique(vin$dose))
+df$surv = c(100,98,95,85,80,
+            70,60,50,48,44,
+            42,40,39,38,38)
+
+ggplot(df, aes(x=dose,y=surv))+
+  geom_point()+
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,110)) +
+  geom_point(aes(x=f, y=72), col="red")+ #EC50 in red +
+  stat_function(fun=function(x){((d-c)/(1+(x/f)^b) + c)},geom="line")+
+  geom_line(aes(y=c))+
+  geom_line(aes(y=d)) +
+  geom_line(aes(y=50), col="turquoise")
+
+```
+```{r}
+fit = drm(surv~dose,data=df,
+          fct = LL.4(names=c("b", "upper", "lower", "ed50")))
+```
+
+
+```{r}
+b=hrncgh[["par"]][["b"]]
+c=hrncgh[["par"]][["c"]]
+d=hrncgh[["par"]][["d"]]
+f=hrncgh[["par"]][["f"]]
+
+plot(fit,
+     main=paste0("Vincristine Dose Response (1)"),
+     xlab=("Dose (Log2)"),
+     ylab=("% Survival"),
+     type="all",
+     #lty="solid",
+     pch="•",
+     col= c("#0b5351"))
+curve(log(((d-c)/(1+(x/f)^b) + c), base = 10),add=TRUE, col = 'tomato')
+```
+
+```{r}
+df[which(df$surv==50),]
+```
+IC50 should be ~0.078125
+
+```{r}
+fit[["parmMat"]]
+b=fit[["parmMat"]][1,1]
+c=fit[["parmMat"]][2,1]
+d=fit[["parmMat"]][3,1]
+e=fit[["parmMat"]][4,1]
+
+# inverse of ll4
+x = (((e^b)*(50-d))/(c-50))^(1-b)
+x
+
+#drc's ED function -- it gives ec50 still, not ic
+y = ED(fit, respLev=50)[1]
+y
+
+ggplot(df, aes(x=dose,y=surv))+
+  geom_point()+
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,100)) +
+  geom_point(aes(x=y, y=72), col="red") + #EC50 in red
+  geom_point(aes(x=x, y=50), col="blue")
+
+
+
+
+
+sweep = seq(0.1, 0.1050, 0.00001)
+for(i in 1:length(sweep)){
+  x=sweep[i]
+  y=round(fit[["curve"]][[1]](x), 3)
+  
+  if(y==50.000){
+    print(x)
+  }
+}
+
+fit[["curve"]][[1]](0.10209)
+```
+
+```{r}
+#equation for the 4-param logistic equation
+eq = function(x, params){ #x=doses, y=surv, params are the 4 params to sweep through
+  b=params[1]
+  c=params[2]
+  d=params[3]
+  f=params[4]
+  
+  ((d-c)/(1+(x/f)^b) + c)
+  }
+
+mse = function(params, dose_vec, surv){ #mean squared error of predicted vs actual survival; this function will be minimized by optim
+        mean(((eq(x=dose_vec, params))-surv)^2)
+        }
+
+params = c(b = 1, c = 2, d = 3, f = 4) #arbitrary starting values
+
+hrncgh = optim( #gradient descent ("sweep" kinda) through a bunch of params until mse minimized and then gives bak the optimized params
+      fn=mse, 
+      par = params, 
+      dose_vec = df$dose,
+      surv = df$surv,
+      method="BFGS"
+      )
+
+
+
+#define the 
+b=hrncgh[["par"]][["b"]] #hill slope
+c=hrncgh[["par"]][["c"]] #lower asymptot
+d=hrncgh[["par"]][["d"]] #upper asymp
+f=hrncgh[["par"]][["f"]] #ED50
+
+#inverse of the LL.4, input is surv=50 and output is dose; enter params from optim
+ic50 = function(b,c,d,e, x=50){
+  ic50=f*(((d-c)/(x-c)-1)^(1/b))
+  return(ic50)
+}
+
+ic = ic50(b,c,d,e) #run function
+
+ggplot(df, aes(x=dose,y=surv))+
+  geom_point()+
+  scale_x_continuous(trans="log2") +
+  scale_y_continuous(limits=c(0,110)) +
+  geom_point(aes(x=f, y=72), col="red")+ #EC50 in red +
+  stat_function(fun=function(x){((d-c)/(1+(x/f)^b) + c)},geom="line")+
+  geom_line(aes(y=c))+
+  geom_line(aes(y=d)) +
+  geom_line(aes(y=50), col="turquoise") +
+  geom_point(aes(x=ic,y=50),col="blue")
+```
+

@@ -1,0 +1,12 @@
+"0","conc_vec = unique(manual_df$conc)"
+"0",""
+"0","for(i in 1:length(conc)){"
+"0","  assign(paste0(""er_3ml_"", i),"
+"0","    ggplot(manual_df%>%filter(conc==conc_vec[i]), "
+"0","         aes(x=rep, y=read_norm, col=tech_rep)) +"
+"0","    geom_point(size=2,alpha=0.8) +"
+"0","    labs(title=paste(""Dose"", round(conc[i], 6))) +"
+"0","    theme(legend.position=""none""))"
+"0","}"
+"2","Error in length(conc) : object 'conc' not found
+"

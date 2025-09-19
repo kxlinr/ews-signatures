@@ -1,0 +1,263 @@
+---
+title: "Collateral Screen Analysis"
+author: "Kristi Lin-Rahardja"
+date: "2023-11-27"
+output: html_document
+---
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen=999)
+```
+
+### Load Packages
+
+```{r pkgs, message=FALSE}
+library(here)
+library(readxl)
+library(tidyverse)
+```
+
+### Load Data
+
+The file to load should include all the raw data from all 10 evolutionary replicates, including the column and row numbers/letters. 
+See `Data > Collateral Screens > sample_data.xlsx` for an example.
+These two chunks need to be adjusted according to each new dataset. In the first chunk, just the file name needs to be changed.
+
+```{r}
+cycle_id = "EC5"
+```
+
+
+```{r raw_data}
+all_raw_data = as.data.frame(
+  read_xlsx(here("Data", "Collateral Screens", 
+                 paste0(tolower(cycle_id), "_cs_raw_all.xlsx"))))[,c(2:25)]
+raw_data = list(r1 = all_raw_data[c(1:16),],
+                r2 = all_raw_data[c(18:33),],
+                r3 = all_raw_data[c(35:50),],
+                r4 = all_raw_data[c(52:67),],
+                r5 = all_raw_data[c(69:84),],
+                r6 = all_raw_data[c(86:101),],
+                r7 = all_raw_data[c(103:118),],
+                r8 = all_raw_data[c(120:135),],
+                r9 = all_raw_data[c(137:152),],
+                r10 = all_raw_data[c(154:169),])
+
+rm(all_raw_data)
+```
+
+
+
+
+### Load References
+
+From this point on, the code should need no further adjustment for new data.
+
+```{r layout_reference}
+#how the drugs are plated on the 384w
+plate_map = as.data.frame(read_xlsx(
+    here("Info", "plate_map.xlsx"), 
+    sheet="ES Evolution Plate map")[c(1:17), -1])
+```
+
+```{r drug_reference}
+#drug names and their associated compound IDs/numbers
+drug_list = read_xlsx(here("Info", "plate_map.xlsx"), 
+                      sheet="ES Evolution Plate map")[c(20:43), c(2,4,8,10)]
+colnames(drug_list) = c("drug_id", "drug", "drug_id", "drug")
+drug_list = rbind(drug_list[,c(1:2)],drug_list[,c(3:4)])
+
+#concentrations the drugs were plated at
+drug_conc = read_xlsx(here("Info", "plate_map.xlsx"), sheet="EC20_EC80 Concentrations")[,c(2,7:8)]
+#these 2 are different than the other reference, make them the same here
+drug_conc[which(drug_conc$drug=="Cyclophosphamide (38.3mM stock)"),1] = "Cyclophosphamide"
+drug_conc[which(drug_conc$drug=="Sodium Thiosulfate (63.3mM stock)"),1] = "Na Thiosulfate"
+
+
+#combine the drug ids, names, and concentrations
+drugs = full_join(drug_list, drug_conc, by="drug")
+rm(drug_list, drug_conc)
+
+#convert the 333X mM concentrations to the final 1X uM concentrations
+drugs = drugs %>%
+  mutate(ec20_nm = (`333X EC20 (mM)`*1000)/333,
+         ec80_nm = (`333X EC80 (mM)`*1000)/333) %>%
+  select(drug_id, drug, ec20_nm, ec80_nm)
+drugs = rbind(drugs,
+      data.frame(drug_id=c("DMSO", "STS"),
+                 drug = c("DMSO", "STS"),
+                 ec20_nm = c(0.3,10),
+                 ec80_nm = c(0.3,10)))
+```
+
+
+
+# Reformat Data
+
+First, we need to reformat the data and label all the values according to the plate map and associate them with the correct drugs and concentrations.
+
+```{r FX_reformat}
+format_data = function(raw_data, ev_rep){
+  #initialize data frames to store the reformatted data in
+  data = data.frame(ev_rep = ev_rep,
+                    drug_id = as.character(NA),
+                    dose = as.character(NA),
+                    tech_rep = as.character(NA),
+                    value = 0)
+  temp_data=data.frame(matrix(nrow=16, ncol=5))
+  colnames(temp_data) = colnames(data)
+  temp_data$ev_rep = ev_rep
+  
+  #go through each column of raw_data and reformat/label it
+  for(i in 1:ncol(raw_data)){
+    temp_data = temp_data %>%
+      mutate(drug_id = (plate_map[-17, i]),
+             value = as.numeric(raw_data[, i]),
+             tech_rep = case_when(
+               i <= 8 ~ "1", #cols 1-8 are tech rep 1
+               i > 8 & i <= 16 ~ "2", #cols 9-16 are tech rep 2
+               i > 16 & i <=24 ~ "3", #cols 17-24 are tech rep 3
+               TRUE ~ "error" #this shouldnt happen
+               ),
+             dose = case_when(
+               (i >= 2 & i <= 4) | (i >= 10 & i <= 12) | (i >= 18 & i <= 20) ~
+                 "ec20",
+               (i >= 5 & i <= 7) | (i >= 13 & i <= 15) | (i >= 21 & i <= 24) ~
+                 "ec80",
+               TRUE ~ drug_id
+               )
+             )
+    
+    #add the newly reformatted data to the rest of the reformatted data
+    data = full_join(data, temp_data,
+                     by = c("ev_rep", "drug_id", "dose", "tech_rep", "value"))
+    #if its the first iteration, remove the row of NAs i put initially
+    if(i == 1){ 
+      data = data[-1,]
+    }
+  }
+  
+  #label the drug names based on the cmpd ID
+  data = left_join(data, drugs[,c(1:2)], by="drug_id")
+  
+  #add the real concentrations used
+  for(i in 1:nrow(data)){ #go row by row and match the drug + dose type to the actual conc
+    current_drug = data$drug[i]
+    current_dose = data$dose[i]
+    if(current_dose=="ec20"){
+      data$dose_conc[i] = as.numeric(drugs %>% 
+        filter(drug==current_drug) %>%
+        select(ec20_nm))
+    } else if(current_dose=="ec80"){
+      data$dose_conc[i] = as.numeric(drugs %>% 
+        filter(drug==current_drug) %>%
+        select(ec80_nm))
+    } else {
+      if(current_drug=="DMSO"){
+        data$dose_conc[i] = 0.3
+      } else if(current_drug=="STS"){
+        data$dose_conc[i] = 10
+      }
+    }
+  }
+  
+  #normalize data
+  if(cycle_id=="EC1" & as.numeric(ev_rep)<=7 | #EC1 R1-7
+     cycle_id=="VDC2" & as.numeric(ev_rep) >=8){ #VDC2 R-8-10
+    dmso1 = max(data$value) #use the max value on the plate as the DMSO control
+    dmso2 = max(data$value)
+    dmso3 = max(data$value)
+  } else {
+    dmso1 = as.numeric(colMeans(
+      data %>% filter(drug=="DMSO" & tech_rep=="1") %>% select(value)))
+    dmso2 = as.numeric(colMeans(
+      data %>% filter(drug=="DMSO" & tech_rep=="2") %>% select(value)))
+    dmso3 = as.numeric(colMeans(
+      data %>% filter(drug=="DMSO" & tech_rep=="3") %>% select(value)))
+  }
+  
+  sts1 = as.numeric(colMeans(
+    data %>% filter(drug=="STS" & tech_rep=="1") %>% select(value)))
+  sts2 = as.numeric(colMeans(
+    data %>% filter(drug=="STS" & tech_rep=="2") %>% select(value)))
+  sts3 = as.numeric(colMeans(
+    data %>% filter(drug=="STS" & tech_rep=="3") %>% select(value)))
+  
+  data = data %>%
+    mutate(value_norm = case_when(
+      tech_rep=="1" ~ (value-sts1)/dmso1,
+      tech_rep=="2" ~ (value-sts2)/dmso2,
+      tech_rep=="3" ~ (value-sts3)/dmso3
+    ))
+  
+  return(data)
+}
+```
+
+```{r reformat}
+data = list() #reformatted data for each ev rep will be stored in this list
+for(i in 1:length(raw_data)){ #run the fx for each ev rep separately
+  data[[i]] = format_data(raw_data[[i]], as.character(i))
+  names(data)[i] = names(raw_data)[i]
+}
+```
+
+```{r concatenate}
+data_df = do.call(rbind, data) #combine all the list elements into one df
+data_df$cycle = cycle_id #label the time point
+
+data_df = data_df %>% #reorder the columns
+  select(cycle, ev_rep, drug, dose_conc, tech_rep, value_norm) %>%
+  mutate(ev_rep = factor(ev_rep, levels=c(as.character(seq(1:10)))), #numeric order
+         tech_rep = factor(tech_rep, levels=c("1","2","3")),
+         cycle = factor(cycle),
+         drug = factor(drug, #set the order to plot: ctrls first, then alphabetical
+                     levels=c("DMSO", "STS",
+                              sort(as.vector(
+                                drugs%>%
+                                  filter(drug!="DMSO" & drug!="STS")%>%
+                                  select(drug))$drug))))
+
+summary(data_df)
+```
+
+## Save reformatted data
+
+Save for later use with the other time points.
+Anything that needs to be omitted will be in the `collateral_over_time.Rmd` script.
+
+```{r}
+saveRDS(data_df,
+        here("Data", "Collateral Screens",
+             paste0(tolower(cycle_id), "_cs_processed.rds")))
+```
+
+
+
+# Plot
+
+## Plot individual time point
+
+```{r plot_cycle, message=FALSE}
+ggplot(data_df, aes(x=dose_conc, y=value_norm, col=ev_rep)) +
+  geom_point(alpha=0.6) + #individual points per evol rep
+  stat_summary(fun = "mean", #add line for averages per evol rep
+               geom = "line", alpha=0.6) + 
+  scale_x_continuous(labels = scales::label_number(accuracy = 0.001)) + #set num of decimals to show
+  scale_y_continuous(limits=c(0, 1.5)) +
+  facet_wrap(~drug, 
+             scales="free", #let each facet have a different x axis
+             nrow=5) + #make it rectangular (all rows/cols are filled)
+  labs(title = paste0(cycle_id, " Collateral Responses"),
+       x="Concentration (nM)",
+       y="Normalized RFU",
+       col="Evol. Rep") +
+  theme(axis.text.x = element_text(angle = 45, hjust=1, vjust=1))
+
+# ggsave(here("Figures", "Collateral Screen",
+#             paste0(tolower(cycle_id), "_cs.png")),
+#        width=18, height=10)
+```

@@ -1,0 +1,4 @@
+Proportion_above_threshold	NA proportion
+RNU6-271P	0	0
+RPS2P6	0	0
+RN7SL401P	0	0

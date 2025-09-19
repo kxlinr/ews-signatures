@@ -1,0 +1,13 @@
+Proportion_above_threshold	NA proportion
+C14orf93	1	0
+DCHS1	1	0
+GTDC1	1	0
+P2RY1	1	0
+PDLIM5	1	0
+PFKFB4	1	0
+PKD2L1	1	0
+SETD5	1	0
+SHANK3	1	0
+SIPA1L1	1	0
+TRMT9B	1	0
+USP34	1	0

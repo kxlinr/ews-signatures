@@ -1,0 +1,13 @@
+"0","tyler_disp1 = reformat_data(tyler_disp) %>%
+  mutate(rfu=od)%>%select(-od)
+"
+"1","[1m[33mError[39m in [38;5;251m`mutate()`[39m:[22m
+[38;5;251m[33m![38;5;251m Problem while computing `rfu = od`.[39m
+[1mCaused by error:[22m
+[33m![39m object 'od' not found
+Backtrace:
+[90m 1. [39mreformat_data(tyler_disp) %>% mutate(rfu = od) %>% ...
+[90m 4. [39m[1mdplyr[22m:::mutate.data.frame(., rfu = od)
+[90m 5. [39mdplyr:::mutate_cols(.data, dplyr_quosures(...), caller_env = caller_env())
+[90m 7. [39mmask$eval_all_mutate(quo)
+"

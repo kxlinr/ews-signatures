@@ -1,0 +1,3 @@
+Proportion_above_threshold	NA proportion
+OXGR1	0.0273972602739726	0
+GDPD3	0.986301369863014	0

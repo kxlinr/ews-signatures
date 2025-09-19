@@ -1,0 +1,980 @@
+---
+title: "large scale serial dilution test"
+author: "Kristi Lin-Rahardja"
+date: "2023-11-30"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(tidyverse)
+```
+
+# Load Data
+
+```{r}
+#30 Nov 2023
+manual = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w__lgscale_sd_manual.xlsx"))[c(50:65),-1]
+ham_lld = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_lgscale_sd_hamilton_lld.xlsx"))[c(50:65),-1]
+ham_nolld = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_lgscale_sd_hamilton_nolld.xlsx"))[c(50:65),-1]
+
+# 1 Dec 2023
+ham_tube = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_dec1_1.xlsx"))[c(50:65),-1]
+ham_3ml = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_dec1_2.xlsx"))[c(50:65),-1]
+ham_3ml_2 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_3ml_filled_wells.xlsx"))[c(50:65),-1]
+
+# 8 Dec 2023 - extra dispense, new plate or reused plate
+ham_3ml_ed1 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_3mL_extra_dispense_newplate.xlsx"))[c(50:65),-1]
+ham_3ml_ed2 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_3mL_extra_dispense_oldplate.xlsx"))[c(50:65),-1]
+
+# 12 dec 2023 - mix testing
+mix_prelim = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "mix_prelim_test.xlsx"))[c(50:65),-1]
+mix1 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "mix_test1.xlsx"))[c(44:59),-1]
+
+# 13 Dec 2023 - maxi testing
+maxi = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "maxi_13dec_test.xlsx"))[c(50:65),-1]
+maxi_full = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_fullplate_14dec.xlsx"))[c(50:65),-1]
+  
+full2 = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "RhodamineB_384w_maxi2_highercmax_mix4.xlsx"))[c(50:65),-1]
+
+full2_lr = read_xlsx(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+                        "full2_last_row.xlsx"))[c(59),-1]
+
+```
+
+```{r}
+vdc = read_xlsx(here("Data", "0_WT_p36_vdc_hamilton_3ml.xlsx"))[c(40:55),-1]
+```
+
+
+
+
+# Helper functions
+
+```{r reformat_per_rep}
+reformat_reps = function(rep_data, rep_id, bot_row){
+  conc = rep.int(0, 12)
+  x=1
+  for(i in 1:11){
+    conc[i] = x
+    x=x/3
+  }
+  conc=round(conc,10)
+  rm(x)
+  
+  rep_data = as.data.frame(t(rep_data))
+  colnames(rep_data) = c("tr1", "tr2", "tr3")
+  rownames(rep_data) = conc
+  rep_data$conc=rownames(rep_data)
+  rep_data$rep = rep_id
+  
+  #rhodamine controls
+  low_av = bot_row #lowest value in readout
+  # high_av = mean(as.numeric(rep_data[1,c(1:3)])) #highest value in readout
+  high_av=48140.11111 #manuall calc in excel
+
+  #drug assay controls
+  # low_av = mean(as.numeric(rep_data[1,c(1:3)])) #lowest value in readout, highest dose
+  # high_av = bot_row
+  
+  rep_data_long = pivot_longer(rep_data, 
+                               cols=c("tr1", "tr2", "tr3"),
+                               values_to = "read",
+                               names_to = "tech_rep")
+  rep_data_long = rep_data_long %>%
+    mutate(conc = as.numeric(conc),
+           rep = factor(rep),
+           tech_rep = factor(tech_rep, levels=c("tr1", "tr2", "tr3")),
+           read = as.numeric(read)) %>%
+    mutate(read_norm = (read-low_av)/high_av) %>%
+    mutate(read_norm = case_when(read_norm <= 0 ~ 0.000001, #when a value is negative, convert to almost 0
+                                   TRUE ~ read_norm))
+  
+  return(rep_data_long)
+}
+```
+
+
+```{r reformat_wrapper}
+reformat_data = function(data){
+  bot_row = mean(as.numeric(data[16,]))
+  # bot_row = 100
+  
+  # data_ls = list(er1 = reformat_reps(data[c(1:3), c(1:5)], "er1", bot_row),
+  #                er2 = reformat_reps(data[c(4:6), c(1:5)], "er2", bot_row),
+  #                er3 = reformat_reps(data[c(7:9), c(1:5)], "er3", bot_row),
+  #                er4 = reformat_reps(data[c(10:12), c(1:5)], "er4", bot_row),
+  #                er5 = reformat_reps(data[c(13:15), c(1:5)], "er5", bot_row),
+  #                er6 = reformat_reps(data[c(1:3), c(13:17)], "er6", bot_row),
+  #                er7 = reformat_reps(data[c(4:6), c(13:17)], "er7", bot_row),
+  #                er8 = reformat_reps(data[c(7:9), c(13:17)], "er8", bot_row)
+  # )
+  data_ls = list(er1 = reformat_reps(data[c(1:3), c(1:12)], "er1", bot_row),
+                 er2 = reformat_reps(data[c(4:6), c(1:12)], "er2", bot_row),
+                 er3 = reformat_reps(data[c(7:9), c(1:12)], "er3", bot_row),
+                 er4 = reformat_reps(data[c(10:12), c(1:12)], "er4", bot_row),
+                 er5 = reformat_reps(data[c(13:15), c(1:12)], "er5", bot_row),
+                 er6 = reformat_reps(data[c(1:3), c(13:24)], "er6", bot_row),
+                 er7 = reformat_reps(data[c(4:6), c(13:24)], "er7", bot_row),
+                 er8 = reformat_reps(data[c(7:9), c(13:24)], "er8", bot_row),
+                 er9 = reformat_reps(data[c(10:12), c(13:24)], "er9", bot_row),
+                 er10 = reformat_reps(data[c(13:15), c(13:24)], "er10", bot_row))
+
+  return(data_ls)
+}
+```
+
+```{r [plot_indiv]}
+plot_indiv = function(data_ls, type){
+  plots = list()
+  
+  for(i in 1:10){
+    temp_data=data_ls[[i]]
+    temp_data=temp_data%>%
+      mutate(log3_read_norm = log(read_norm, base=3),
+             log3_conc = log(conc, base=3))
+    
+    plots[[i]] = ggplot(temp_data, aes(x=log3_conc, y=log3_read_norm, col=tech_rep)) +
+      geom_point(alpha=0.7) +
+      geom_abline(slope=1) +
+      # scale_x_continuous(trans="log3", limits=c(0.00001, 1),
+                         # labels = scales::label_number(accuracy = 0.001)) +
+      # scale_y_continuous(trans="log3", limits=c(0.00001, 1),
+                         # labels = scales::label_number(accuracy = 0.001)) +
+      labs(title=toupper(names(data_ls)[i]),
+           x="log3(Theoretical Conc)",
+           y="log3(Obs Read)")
+  }
+
+  patched = plots[[1]] +  theme(legend.position = "none") +
+    plots[[2]] +  theme(legend.position = "none") +
+    plots[[3]] +  theme(legend.position = "none") +
+    plots[[4]] +  theme(legend.position = "none") +
+    plots[[5]] +  theme(legend.position = "none") +
+    plots[[6]] +  theme(legend.position = "none") +
+    plots[[7]] +  theme(legend.position = "none") +
+    plots[[8]] +  theme(legend.position = "none") +
+    plots[[9]] +  theme(legend.position = "none") +
+    plots[[10]] + 
+    plot_annotation(title=type)
+  
+  return(patched)
+}
+```
+
+```{r plot_all_er}
+plot_er = function(data_df, type){
+  data_df = data_df %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3))
+  p = ggplot(data_df, aes(x=log3_conc, y=log3_read_norm, col=rep)) +
+      geom_point(alpha=0.6) +
+      geom_abline(slope=1) +
+      labs(title=type,
+           x="log3(Theoretical Conc)",
+           y="log3(Observed Read)") #+
+    # scale_x_continuous(limits=c(0.000001, 1),
+                       # labels = scales::label_number(accuracy = 0.00001)) +
+    # scale_y_continuous(limits=c(0.000001, 1),
+                       # labels = scales::label_number(accuracy = 0.00001))
+  
+  return(p)
+}
+```
+
+
+```{r plot_v_manual}
+plot_v_manual = function(data_x, data_y, type_x, type_y){
+  data_y = data_y %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3))
+  data_x = data_x %>%
+    mutate(read_norm=abs(read_norm)) %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3))
+  
+  data_y$manual_read = data_x$log3_read_norm
+  
+   p = ggplot(data_y, aes(x=manual_read, y=log3_read_norm, col=rep)) +
+      geom_point(alpha=0.6) +
+      geom_abline(slope=1) +
+      labs(title=paste0(type_x," vs ", type_y),
+           x=paste0("log3(",type_x," Read)"),
+           y=paste0("log3(",type_y," Read)"))
+   
+   return(p)
+}
+```
+
+
+
+
+
+# Process manual data
+
+```{r}
+#the manual data doesnt have the last row blank like the hamilton does, 
+#so we're gonna fake it
+bot = t(as.data.frame(rep(c(58,59), 12)))
+colnames(bot) = colnames(manual)
+manual = manual[-16,]
+manual = rbind(manual, bot)
+rm(bot)
+
+manual_ls = reformat_data(manual)
+manual_df = do.call(rbind, manual_ls)
+```
+
+```{r}
+plot_indiv(manual_ls, "Manual")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "man_indivER.png"),
+       width=12, height=8)
+```
+
+```{r}
+plot_er(manual_df, "Manual")
+```
+
+```{r}
+conc_vec = unique(manual_df$conc)
+
+for(i in 1:length(conc_vec)){
+  assign(paste0("p", i),
+    ggplot(manual_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc_vec[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+
+  p5+p6+p7+p8+
+  p9+p10+p11+p12 +
+  plot_annotation(title="Manual")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "manual_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+
+
+# Process Hamilton (LLD for serial dilutions)
+
+
+```{r}
+ham_lld_ls = reformat_data(ham_lld)
+ham_lld_df = do.call(rbind, ham_lld_ls)
+```
+
+```{r}
+plot_indiv(ham_lld_ls, "Hamilton LLD")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "hamlld_indivER.png"),
+       width=12, height=8)
+```
+
+```{r}
+plot_er(ham_lld_df, "Hamilton LLD")
+```
+
+```{r}
+conc_vec = unique(ham_lld_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("er_3ml_", i),
+    ggplot(ham_lld_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+er_3ml_1+er_3ml_2+er_3ml_3+er_3ml_4+
+  er_3ml_5+er_3ml_6+er_3ml_7+er_3ml_8+
+  er_3ml_9+er_3ml_10+er_3ml_11+er_3ml_12 +
+  plot_annotation(title="Hamilton LLD")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "hamLLD_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+
+
+# Process Hamilton (*no* LLD for serial dilutions)
+
+```{r}
+ham_nolld_ls = reformat_data(ham_nolld)
+ham_nolld_df = do.call(rbind, ham_nolld_ls)
+```
+
+```{r}
+plot_indiv(ham_nolld_ls, "Hamilton no LLD")
+```
+
+```{r}
+plot_er(ham_nolld_df, "Hamilton no LLD")
+```
+
+```{r}
+conc_vec = unique(ham_nolld_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("er_3ml_", i),
+    ggplot(ham_nolld_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+er_3ml_1+er_3ml_2+er_3ml_3+er_3ml_4+
+  er_3ml_5+er_3ml_6+er_3ml_7+er_3ml_8+
+  er_3ml_9+er_3ml_10+er_3ml_11+er_3ml_12 +
+  plot_annotation(title="Hamilton no LLD")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "hamnoLLD_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+
+
+# Process tube adjustment (15mL conical, adjusted position, reused tips)
+
+```{r}
+ham_tube_ls = reformat_data(ham_tube)
+ham_tube_df = do.call(rbind, ham_tube_ls)
+```
+
+```{r}
+plot_indiv(ham_tube_ls, "Hamilton Tube Adj")
+plot_er(ham_tube_df, "Hamilton Tube Adj")
+```
+
+```{r}
+conc_vec = unique(ham_tube_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("er_3ml_", i),
+    ggplot(ham_tube_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+er_3ml_1+er_3ml_2+er_3ml_3+er_3ml_4+
+  er_3ml_5+er_3ml_6+er_3ml_7+er_3ml_8+
+  er_3ml_9+er_3ml_10+er_3ml_11+er_3ml_12 +
+  plot_annotation(title="Hamilton Last 15mL")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham_tube_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+
+# Process 3mL tube
+
+##first run
+fresh tips
+
+```{r}
+ham_3ml_ls = reformat_data(ham_3ml)
+ham_3ml_df = do.call(rbind, ham_3ml_ls)
+```
+
+```{r}
+plot_indiv(ham_3ml_ls, "Hamilton 3ml Tube")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_indivER.png"),
+       width=12, height=8)
+plot_er(ham_3ml_df, "Hamilton 3ml Tube")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_allER.png"),
+       width=10, height=8)
+```
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(ham_3ml_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("er_3ml_", i),
+    ggplot(ham_3ml_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+er_3ml_1+er_3ml_2+er_3ml_3+er_3ml_4+
+  er_3ml_5+er_3ml_6+er_3ml_7+er_3ml_8+
+  er_3ml_9+er_3ml_10+er_3ml_11+er_3ml_12 +
+  plot_annotation(title="Hamilton 3mL (empty plate)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+
+
+## second run w/ a filled 384 well
+
+```{r}
+ham_3ml_2_ls = reformat_data(ham_3ml_2)
+ham_3ml_2_df = do.call(rbind, ham_3ml_2_ls)
+```
+
+```{r}
+plot_indiv(ham_3ml_2_ls, "Hamilton 3ml Tube (2)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_indivER_2.png"),
+       width=12, height=8)
+plot_er(ham_3ml_2_df, "Hamilton 3ml Tube (2)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_allER_2.png"),
+       width=10, height=8)
+```
+
+```{r}
+plot_v_manual(ham_3ml_df, ham_3ml_2_df, "Hamilton 3ml Tube (1)", "Hamilton 3ml Tube (2)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_dups.png"),
+       width=10, height=8)
+```
+
+```{r}
+for(i in 1:length(conc)){
+  assign(paste0("er_3ml2_", i),
+    ggplot(ham_3ml_2_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+er_3ml2_1+er_3ml2_2+er_3ml2_3+er_3ml2_4+
+  er_3ml2_5+er_3ml2_6+er_3ml2_7+er_3ml2_8+
+  er_3ml2_9+er_3ml2_10+er_3ml2_11+er_3ml2_12 +
+  plot_annotation(title="Hamilton 3mL (filled plate)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_2_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+## third with extra dispense & new plate
+
+```{r}
+ham_3ml_ed1_ls = reformat_data(ham_3ml_ed1)
+ham_3ml_ed1_df = do.call(rbind, ham_3ml_ed1_ls)
+```
+
+```{r}
+plot_indiv(ham_3ml_ed1_ls, "Hamilton New Plate")
+# ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+#        "ham3ml_indivER_extradisp_newplate.png"),
+#        width=12, height=8)
+plot_er(ham_3ml_ed1_df, "Hamilton  New Plate")
+# ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+#        "ham3ml_indivER_extradisp_oldplate.png"),
+#        width=12, height=8)
+```
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(ham_3ml_ed1_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("p", i),
+    ggplot(ham_3ml_ed1_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+
+  p5+p6+p7+p8+
+  p9+p10+p11+p12 +
+  plot_annotation(title="Hamilton 3mL (new plate)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_extradisp_newplt_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+## re-run of 3 w/ old plate instead
+
+```{r}
+ham_3ml_ed2_ls = reformat_data(ham_3ml_ed2)
+ham_3ml_ed2_df = do.call(rbind, ham_3ml_ed2_ls)
+```
+
+```{r}
+plot_indiv(ham_3ml_ed2_ls, "Hamilton New Plate")
+# ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+#        "ham3ml_indivER_extradisp_newplate.png"),
+#        width=12, height=8)
+plot_er(ham_3ml_ed2_df, "Hamilton  New Plate")
+# ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+#        "ham3ml_indivER_extradisp_oldplate.png"),
+#        width=12, height=8)
+```
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(ham_3ml_ed2_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("p", i),
+    ggplot(ham_3ml_ed2_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+
+  p5+p6+p7+p8+
+  p9+p10+p11+p12 +
+  plot_annotation(title="Hamilton 3mL (old plate)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "ham3ml_extradisp_oldplt_read_perER_by_dose.png"),
+       width=12, height=8)
+```
+
+```{r}
+plot_v_manual(ham_3ml_ed1_df, ham_3ml_ed2_df, "New Plate", "Old Plate")
+```
+
+## mixing testing
+
+mixed tube 2 and 4, left 1, 3, 5 alone
+
+```{r}
+mix_prelim_ls = reformat_data(mix_prelim)
+mix_prelim_df = do.call(rbind, mix_prelim_ls)
+```
+
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(mix_prelim_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("p", i),
+    ggplot(mix_prelim_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+p5
+```
+
+## mix1
+
+with new liquid class/mixing rules
+bubbles and inconsistently low vols in tubes, mixing step before transferring is the culprit
+wells missing:
+col 1, GHI
+2, M (added in using the average of 2N and 2O)
+4, DEF
+14, A-I
+16, A-F
+
+```{r}
+mix1_ls = reformat_data(mix1)
+mix1_df = do.call(rbind, mix1_ls)
+```
+
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(mix1_df$conc)
+
+for(i in 1:length(conc)){
+  assign(paste0("p", i),
+    ggplot(mix1_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+p5
+```
+
+## maxi 13dec test
+
+```{r}
+maxi_ls = reformat_data(maxi)
+maxi_df = do.call(rbind, maxi_ls)
+```
+
+```{r}
+plot_er(maxi_df, "Maxi Test")
+# ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+#        "ham3ml_indivER_extradisp_oldplate.png"),
+#        width=12, height=8)
+```
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(maxi_df$conc)
+
+for(i in 1:length(conc_vec)){
+  assign(paste0("p", i),
+    ggplot(maxi_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc_vec[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4
+  # p5+p6+p7+p8+
+  # p9+p10+p11+p12 +
+  # plot_annotation(title="Hamilton 3mL (old plate)")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_13dec_read_perER_by_dose.png"),
+       width=8, height=8)
+```
+
+```{r}
+data_y = manual_df %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3)) %>%
+  filter(rep!="er9" & rep !="er10") %>%
+  filter(conc >= 0.0370370370 | conc==0)
+data_x = maxi_df %>%
+    mutate(read_norm=abs(read_norm)) %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3))
+data_x2 = mix_prelim_df %>%
+    mutate(read_norm=abs(read_norm)) %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3)) %>%
+  filter(rep!="er9" & rep !="er10") %>%
+  filter(conc >= 0.0370370370 | conc==0)
+
+data_y$maxi = data_x$log3_read_norm
+data_y$lastrun = data_x2$log3_read_norm
+
+plot_data = pivot_longer(data_y, cols=c("maxi", "lastrun"))
+
+ggplot(plot_data, aes(y=value, x=log3_read_norm, col=name)) +
+  geom_point(alpha=0.8) +
+  geom_abline(slope=1) +
+  scale_y_continuous(limits=c(-12, 0)) +
+  scale_x_continuous(limits=c(-12, 0))
+
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_13dec_v_manual.png"),
+       width=10, height=8)
+```
+
+## maxi's method full plate
+
+```{r}
+full2_ls = reformat_data(full2)
+full2_df = do.call(rbind, full2_ls)
+```
+
+```{r}
+plot_er(full2_df, "Maxi Full Plate 2") +
+  scale_y_continuous(limits=c(-10, 0))+
+  scale_x_continuous(limits=c(-10, 0))
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_fullplate2_v_theoretical.png"),
+       width=11, height=8)
+```
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(full2_df$conc)
+
+for(i in 1:length(conc_vec)){
+  assign(paste0("p", i),
+    ggplot(full2_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc_vec[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+
+  p5+p6+p7+p8+
+  p9+p10+p11+p12 +
+  plot_annotation(title="Maxi's method full plate 2")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_fullplate2_read_perER_by_dose.png"),
+       width=11, height=8)
+```
+
+```{r}
+plot_v_manual(manual_df, maxi_full_df, "Manual", "Maxi Full Plate2") +
+    scale_y_continuous(limits=c(-8, 0))+
+  scale_x_continuous(limits=c(-8, 0))
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_fullplate2_v_manual.png"),
+       width=11, height=8)
+```
+
+
+## m method full plate 2
+higher starting conc, mix increased to 4
+```{r}
+maxi_full_ls = reformat_data(maxi_full)
+maxi_full_df = do.call(rbind, maxi_full_ls)
+```
+
+```{r}
+plot_er(maxi_full_df, "Maxi Full Plate") +
+  scale_y_continuous(limits=c(-10, 0))+
+  scale_x_continuous(limits=c(-10, 0))
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_fullplate_v_theoretical.png"),
+       width=11, height=8)
+```
+
+plot er on x axis and readout on y for indiv. concentrations
+```{r}
+conc_vec = unique(maxi_full_df$conc)
+
+for(i in 1:length(conc_vec)){
+  assign(paste0("p", i),
+    ggplot(maxi_full_df%>%filter(conc==conc_vec[i]), 
+         aes(x=rep, y=read_norm, col=tech_rep)) +
+    geom_point(size=2,alpha=0.8) +
+    labs(title=paste("Dose", round(conc_vec[i], 6))) +
+    theme(legend.position="none"))
+}
+
+p1+p2+p3+p4+
+  p5+p6+p7+p8+
+  p9+p10+p11+p12 +
+  plot_annotation(title="Maxi's method full plate")
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_fullplate_read_perER_by_dose.png"),
+       width=11, height=8)
+```
+
+```{r}
+plot_v_manual(manual_df, maxi_full_df, "Manual", "Maxi Full Plate") +
+    scale_y_continuous(limits=c(-8, 0))+
+  scale_x_continuous(limits=c(-8, 0))
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "maxi_fullplate_v_manual.png"),
+       width=11, height=8)
+```
+ 
+
+
+# Process VDC DR Data
+
+We'll process this data as if we have 10 different evolutionary replicates here, but in reality it's all exactly the same.
+What we hope to see from this analysis is the same data for each "evolutionary" replicate with minimal variation.
+
+```{r}
+vdc_ls = reformat_data(vdc) #make sure to comment out the rhodamine controls in the helper function and uncomment in the d.a. controls instead!
+vdc_df = do.call(rbind, vdc_ls)
+vdc_df = vdc_df %>%
+  mutate(log3_conc = log(conc, base=3))
+```
+
+Looking at the standard dev. and range of our no-drug control, I wouldn't trust this data. The plating of the cells seems quite inconsistent :(
+I did plate these cells manually bc the multidrop tips were clogged and no one was around at the time to help me fix it T_T
+```{r}
+sd(as.numeric(vdc[16,]))
+range(as.numeric(vdc[16,]))
+```
+
+
+## plot responses
+
+Even though the plating density appears quite inconsistent and I wouldn't trust the data shown in the curve,
+it does seem very obvious that I can reduce the starting concentration to a significant degree.
+Based on where the curve actually starts to show (from R -> L), I can probably reduce the Cmax to ~0.03 of what I used here.
+
+```{r}
+#show variation WITHIN "evol" reps
+ggplot(vdc_df, aes(x=conc, y= read_norm, col=tech_rep)) +
+  geom_point(alpha=0.6) +
+  stat_summary(fun = mean, geom="line", alpha=0.6) +
+  scale_x_continuous(trans="log10") +
+  facet_wrap(~rep) +
+  labs(title="VDC Response",
+       x="log10(Dose Proportion)",
+       y="Norm. Luminescence")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+     "vdc_test_per_er.png"),
+     width=12, height=8)
+```
+
+```{r}
+#show variation AMONG "evol" reps
+ggplot(vdc_df, aes(x=conc, y= read_norm, col=rep)) +
+  # geom_point(alpha=0.6) +
+  stat_summary(fun = mean, geom="point", alpha=0.8) +
+  stat_summary(fun = mean, geom="line", alpha=0.7) +
+  scale_x_continuous(trans="log10") +
+  labs(title="VDC Response",
+       x="log10(Dose Proportion)",
+       y="Norm. Luminescence")
+```
+There's a ton of variation between the "evol" reps which is not good (although it is very likely that much of this
+can be attributed to cell plating inconsistency rather than the hamilton, although the rhodamine tests also show quite a bit of variation
+in the latter end of the dilutions. These are probably both adding up to this crazy amount of variation we see). The range of what should 
+be the minimum amt of drug (should read at 1) literally ranges from like 0.4 to almost 3!!
+
+```{r}
+#treat them all as technical reps, as they actually are
+ggplot(vdc_df, aes(x=conc, y= read_norm)) +
+  geom_point(alpha=0.6) +
+  scale_x_continuous(trans="log10",
+                     limits=c(0.000001, 1)) +
+  # scale_y_continuous(limits = c(0,1)) +
+  labs(title="VDC Response",
+       x="log10(Dose Proportion)",
+       y="Norm. Luminescence")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+     "vdc_test.png"),
+     width=12, height=8)
+```
+
+
+
+
+
+
+
+
+
+# Compare
+
+## plot vs theoretical
+
+*man* vs *lld*
+```{r}
+plot_er(manual_df, "Manual") + theme(legend.position="none") +
+  plot_er(ham_lld_df, "Hamilton LLD")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "man_v_hamLLD.png"),
+       width=15, height=8)
+```
+
+*man* vs *no lld*
+```{r}
+plot_er(manual_df, "Manual") + theme(legend.position="none") +
+  plot_er(ham_nolld_df, "Hamilton no LLD")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "man_v_hamNoLLD.png"),
+       width=15, height=8)
+```
+
+*lld* vs *no lld*
+```{r}
+plot_er(ham_lld_df, "Hamilton LLD") + theme(legend.position="none") +
+  plot_er(ham_nolld_df, "Hamilton no LLD")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "hamLLD_v_hamNoLLD.png"),
+       width=15, height=8)
+```
+
+*man* vs *lld* vs *no lld*
+```{r}
+plot_er(manual_df, "Manual") + theme(legend.position="none") +
+  plot_er(ham_lld_df, "Hamilton LLD") + theme(legend.position="none") +
+  plot_er(ham_nolld_df, "Hamilton no LLD")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "man_v_hamLLD_v_hamNoLLD.png"),
+       width=20, height=8)
+```
+
+*man* vs *3ml*
+```{r}
+plot_er(manual_df, "Manual") + theme(legend.position="none") +
+  plot_er(ham_3ml_df, "Hamilton 3ml Tube")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "man_v_ham3ml.png"),
+       width=15, height=8)
+```
+
+## plot vs manual
+
+```{r}
+plot_v_manual(manual_df, ham_lld_df, "Manual", "Hamilton LLD") + theme(legend.position = "none") +
+  plot_v_manual(manual_df, ham_nolld_df, "Manual", "Hamilton no LLD") +
+plot_v_manual(manual_df, ham_tube_df, "Manual", "Hamilton 15mL Tube") + theme(legend.position = "none") +
+  plot_v_manual(manual_df, ham_3ml_df, "Manual", "Hamilton 3mL Tube") 
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "all_dec1_comp.png"),
+       width=10, height=8)
+```
+
+## plot other vs 3ml
+
+```{r}
+plot_v_manual(ham_lld_df, ham_3ml_df, "Hamilton LLD", "Hamilton 3mL")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "lld_v_3ml_comp.png"),
+       width=10, height=8)
+
+plot_v_manual(ham_tube_df, ham_3ml_df, "Hamilton 15mL", "Hamilton 3mL")
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "15ml_v_3ml_comp.png"),
+       width=10, height=8)
+```
+
+```{r}
+data_df = data_df %>%
+    mutate(log3_conc = log(conc, base=3),
+           log3_read_norm = log(read_norm, base=3))
+
+
+ggplot(ham_3ml_df, aes(x=log(conc, base=3), y=log(read_norm, base=3))) +
+  geom_point(col="#e76f51", alpha=0.5) +
+  geom_point(data=manual_df, aes(x=log(conc, base=3), y=log(read_norm, base=3)), 
+             col="#588157", alpha=0.5) +
+  geom_point(data=ham_lld_df, aes(x=log(conc, base=3), y=log(read_norm, base=3)), 
+             col="#0077b6", alpha=0.5) +
+  geom_abline(slope=1)
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "lg_scale_sd",
+       "man_lld_3ml.png"),
+       width=8, height=8)
+```
+

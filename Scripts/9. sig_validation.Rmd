@@ -1,0 +1,437 @@
+---
+title: "External Cell Line Validation"
+author: "Kristi Lin-Rahardja"
+date: "2025-07-21"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(stats) #lm, glm
+library(pROC) #auc
+library(glmnet) #glmnet, cv.glmnet
+library(randomForest)
+library(e1071) #svm
+library(tidyverse)
+set.seed(323)
+source(here("Scripts", "hill_fit.R"))
+
+conflicted::conflict_prefer("select", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+```
+
+
+
+# Load Data
+
+## Signatures
+
+```{r}
+full_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs.rds"))
+exp_sigs = readRDS(here("Data", "Sequencing", "5fcv_intersection_sigs_exp_only.rds"))
+trimmed_all = readRDS(here("Data", "Sequencing", "trimmed_sigs_updown.rds"))
+trimmed_e_all = readRDS(here("Data", "Sequencing", "trimmed_sigs_updown_exp.rds"))
+
+#just use the up-regulated genes
+full_sigs = lapply(full_sigs, `[[`, 1)
+exp_sigs = lapply(exp_sigs, `[[`, 1)
+trimmed_all = lapply(trimmed_all, `[[`, 1)
+trimmed_e_all = lapply(trimmed_e_all, `[[`, 1)
+```
+
+## Pilot Experiment Data
+
+For signature scoring comparison
+```{r}
+#drug response for the other EWS cell lines
+#only A673 was sequenced, so we can only look at that data
+dr = readRDS(here("Preliminary Studies", "Pilot EWS Evol (Jess)",
+                       "ES-CS-evolution-master", "Data", "original_EC50_A673.rds"))
+samples = rownames(dr) #harmonize sample naming with the expression data
+samples = gsub('[[:punct:]]R','',substr(samples, 5,8)) #remove "time", _, and "R"
+rownames(dr) = samples #rename the rows with the harmonized sample IDs
+
+#expression (not normalized)
+expr = readRDS(here("Preliminary Studies", "Pilot EWS Evol (Jess)",
+                       "ES-CS-evolution-master", "Data", "expr_data_lab.rds"))
+seq_samples = colnames(expr) #identify which samples were sequenced
+```
+
+```{r}
+#normalize expression to z-scores
+expr_norm = as.data.frame(scale(expr, center=T)) #convert to z-score
+```
+
+For modeling. This isn't the exact same file that is provided in Jess's GitHub -- I added another normalization step to convert each value to % survival. In the original study, Jess labeled row G of all the CS plates as having a low concentration of drug, but I confirmed with Masahiro (who did the experiments) that that row was actually no drug. H1:3 were Alamar blue only. Originally, Jess normalized by subtracting each value by the average of Alamar blue only. I added a step that divided that value by the average of all wells in row G, then multiplied by 100 to get percent survival. To do so, I just added two lines of code to the `read.file` function, and then reran the `find.dr.A673` and saved the resulting list, which is what I'm loading in here.
+```{r}
+raw_dr = readRDS(here("Preliminary Studies", "Pilot EWS Evol (Jess)",
+                       "ES-CS-evolution-master", "Data", "dr_A673.rds"))
+```
+
+
+# Prep Data
+
+## Pilot Data
+
+```{r}
+#subset the drug response data we also have sequencing for
+seq_dr = dr[c(seq_samples),] #keep just the samples we have seq for
+seq_dr$sample = rownames(seq_dr) #add a column labeling samples
+seq_dr = pivot_longer(seq_dr, #convert to long form
+                      cols = c(1:12),
+                      names_to = "drug",
+                      values_to = "ec50")
+
+pilot_drugs = colnames(dr)
+```
+
+```{r}
+#label which samples are top and bot 20% responders among those sequenced
+labeled_dr = data.frame(sample=character(),
+                        drug=character(),
+                        ec50=numeric(),
+                        level=character()
+                        )
+for(d in 1:length(pilot_drugs)){
+  cur_drug = pilot_drugs[d]
+  cur_dr = seq_dr %>% #subset the data per drug
+    filter(drug==cur_drug)
+  
+  #how many samples should be considered in the top/bot
+  prop = round(0.2*length(unique(cur_dr$sample)))
+  
+  #reorder the df by decreasing EC50 (res to sens)
+  cur_dr = cur_dr[order(cur_dr$ec50, decreasing=TRUE),]
+  
+  #label the top/bot
+  cur_dr$level = c(rep("res", prop),
+                   rep("neither", nrow(cur_dr)-(2*prop)),
+                   rep("sens", prop))
+  labeled_dr = rbind(labeled_dr, cur_dr)
+}
+
+#make the drug name style match that of the signatures
+labeled_dr = labeled_dr %>%
+  mutate(drug_name = case_when(drug=="ActD" ~ "Dactinomycin",
+                               drug=="Cyclo" ~ "Cyclophosphamide",
+                               drug=="Doxo" ~ "Doxorubicin (hydrochloride)",
+                               drug=="Etp" ~ "Etoposide",
+                               drug=="NaThio" ~ "Sodium Thiosulfate",
+                               drug=="Ola" ~ "Olaparib",
+                               drug=="Paz" ~ "Pazopanib",
+                               drug=="SAHA" ~ "Vorinostat",
+                               drug=="SN38" ~ "SN-38",
+                               drug=="SP" ~ "SP2509",
+                               drug=="TMZ" ~ "Temozolomide",
+                               drug=="Vin" ~ "Vincristine (sulfate)",
+                               TRUE~NA))
+
+rm(cur_drug, cur_dr, prop, d)
+```
+
+## Signatures
+
+```{r}
+#keep just sigs that overlap with the pilot drug screen
+filter_sigs = function(sig_list){
+  sig_drugs = names(sig_list)
+  pilot_drugs = c("Dactinomycin",
+                  "Cyclophosphamide",
+                  "Doxorubicin (hydrochloride)",
+                  "Etoposide",
+                  "Olaparib",
+                  "Pazopinib",
+                  "Vorinostat",
+                  "SN-38",
+                  "SP2509",
+                  "Temozolomide",
+                  "Vincristine (sulfate)")
+  keep = intersect(sig_drugs, pilot_drugs)
+  
+  filtered_sigs = sig_list[c(keep)]
+  
+  return(filtered_sigs)
+}
+```
+
+```{r}
+full_sigs_filt = filter_sigs(full_sigs)
+exp_sigs_filt = filter_sigs(exp_sigs)
+trimmed_all_filt = filter_sigs(trimmed_all)
+trimmed_e_all_filt = filter_sigs(trimmed_e_all)
+
+rm(full_sigs, exp_sigs, trimmed_all, trimmed_e_all)
+```
+
+# Calculate Sig Score
+
+```{r}
+score_sig_expr = function(sig, dr, expr){
+  drugs = names(sig)
+  
+  # dr = dr %>% filter(level!="neither")
+   scored = data.frame(sample = character(),
+                       drug_name = character(),
+                       level = character(),
+                    ec50 = numeric(),
+                    score = numeric())
+
+  for(d in 1:length(drugs)){ #one sig at a time
+    cur_sig = sig[[d]] #extract the sig
+    cur_expr = na.omit(expr[cur_sig,]) #subset expr for those genes
+    cur_expr = sapply(cur_expr, median, 2) #take the median per sample
+    
+    cur_samps = c(unique(dr%>%filter(drug_name==drugs[d])%>%select(sample)))$sample
+    
+    scored_temp = data.frame(sample = character(),
+                       drug_name = character(),
+                       level = character(),
+                    ec50 = numeric(),
+                    score = numeric())
+    
+    for(x in 1:length(cur_samps)){
+      scored_temp = rbind(scored_temp, data.frame(
+        sample = cur_samps[x],
+        drug_name = drugs[d],
+        level = c(dr %>% filter(sample==cur_samps[x] &
+                                  drug_name==drugs[d]) %>%
+                    select(level))$level,
+        ec50 =  c(dr %>% filter(sample==cur_samps[x] &
+                                  drug_name==drugs[d]) %>%
+                    select(ec50))$ec50,
+        score = (cur_expr[cur_samps[x]])
+        )
+        )
+      
+      if(x==length(cur_samps)){ #if its the last iteration
+          
+        scored_temp = scored_temp %>% #normalize scores across cell lines, per sig
+          mutate(score_norm = (score-min(scored_temp$score))/
+                   (max(scored_temp$score)-min(scored_temp$score)))
+        
+        scored = rbind(scored, scored_temp) #combine with the other sigs' data
+      } #end if to check last sample per sig
+    } #end for to go through each sample
+  } #end for to go through each sig
+
+   return(scored)
+}
+```
+
+```{r}
+sig_scores_full = score_sig_expr(sig = full_sigs_filt,
+                                    dr = labeled_dr,
+                                    expr = expr_norm)
+sig_scores_trimmed = score_sig_expr(sig = trimmed_all_filt,
+                                    dr = labeled_dr,
+                                    expr = expr_norm)
+sig_scores_exp = score_sig_expr(sig = exp_sigs_filt,
+                                    dr = labeled_dr,
+                                    expr = expr_norm)
+sig_scores_trimmed_e = score_sig_expr(sig = trimmed_e_all_filt,
+                                    dr = labeled_dr,
+                                    expr = expr_norm)
+```
+
+# Compare Signature Scores
+
+```{r}
+compare_scores = function(sig_scores, sig_type){
+  #test for significant differences between ec50s and sig scores bw groups
+  # drugs = unique(sig_scores$drug_name)
+  # p_vals = data.frame(drug=character(),
+  #                     ec50_p = numeric(),
+  #                     score_p = numeric())
+  # for(d in 1:length(drugs)){
+  #   subset = sig_scores %>% filter(drug_name==drugs[d])
+  # 
+  #   p_vals = rbind(p_vals, data.frame(drug=drugs[d],
+  #                                     ec50_p=wilcox.test(ec50 ~ level,
+  #                                                        data = subset,
+  #                                                        exact=F)$p.value,
+  #                                     score_p=wilcox.test(score ~ level,
+  #                                                         data = subset,
+  #                                                         exact=F)$p.value))
+  # }
+  # p_vals$sig_type = sig_type
+  
+  
+  sig_scores = sig_scores %>%
+    filter(level != "neither") %>%
+    mutate(level = case_when(level=="res" ~ "Resistant",
+                             level=="sens" ~ "Sensitive",
+                             TRUE~NA))
+  
+  ggplot(sig_scores, aes(x=level, y=score_norm, col=level, fill=level)) +
+    geom_violin() +
+    geom_boxplot(width=0.2) +
+    scale_y_continuous(limits=c(0,1), breaks=c(0,0.25, 0.5, 0.75, 1)) +
+    scale_color_manual(values=c("#9e2a2b", "#1d3557")) +
+    scale_fill_manual(values=c("#edafb8", "#a8dadc")) +
+    facet_wrap(~drug_name, scales="free") +
+    labs(title=paste("Signature Scores by Response Group"),
+         subtitle = paste(sig_type, "Signatures; A673 Cell Line"),
+         col="Response Group", fill="Response Group",
+         x="Response Group", y="Signature Score") +
+    theme(legend.position="none",
+          axis.text=element_text(size=12),
+          axis.title=element_text(size=12))
+  ggsave(here("Figures", "Signatures", "A673 Validation",
+              paste0(sig_type,"_a673_sigscorenorm_by_group.png")),
+         width=7, height=3)
+  
+  # return(p_vals)
+}
+```
+
+```{r}
+full_p = compare_scores(sig_scores = sig_scores_full,
+                        sig_type = "All Reps")
+trimmed_p = compare_scores(sig_scores = sig_scores_trimmed %>%
+                             filter(drug_name != "Vorinostat" & drug_name != "Vincristine (sulfate)"),
+                        sig_type = "All Reps, Trimmed")
+exp_p = compare_scores(sig_scores = sig_scores_exp,
+                        sig_type = "Exp Reps")
+trimmed_e_p = compare_scores(sig_scores = sig_scores_trimmed_e,
+                        sig_type = "Exp Reps, Trimmed")
+
+p_vals = rbind(rbind(rbind(full_p, trimmed_p), exp_p), trimmed_e_p)
+rm(full_p, trimmed_p, exp_p, trimmed_e_p)
+
+openxlsx::write.xlsx(p_vals, here("Figures", "Signatures", 
+                               "A673 Validation", 
+                               "sig_scores_by_group_wilcoxon_p_vals.xlsx"))
+```
+
+## Compare to CHLA9 Sig Scores
+
+load data
+```{r}
+#sample lists of top and bot response
+chla9_samp = readRDS(here("Data", "Collateral Screens",
+                       paste0("all_drugs_seq_list_0.2.rds"))) %>%
+  mutate(id = case_when(substr(id, start=1, stop=2)=="WT" ~ "WT_0",
+                        TRUE~id)) #make the WT tag match the ct matrix
+
+cts2 = readRDS(here("Data", "Sequencing", "counts", "norm_counts.rds"))
+#omit the samples we didn't sequence
+sequenced_samples = gsub("\\.", "_",
+                         toupper(unique(cts2$sample_id)))
+chla9_samp = chla9_samp %>%
+  filter(id %in% sequenced_samples) %>%
+  mutate(id2 = tolower(gsub("_", "\\.", id))) %>%
+  filter(drug=="Etoposide" | drug=="Olaparib" | drug=="SN-38")
+
+rm(sequenced_samples)
+```
+
+normalize expr
+```{r}
+#convert the quantile-normalized cts to z-scores
+cts2_mat = as.matrix(pivot_wider(cts2, #pivot back to a matrix
+                       id_cols = gene_symbol,
+                       names_from = sample_id,
+                       values_from = count))
+cts2_mat_rows = cts2_mat[,"gene_symbol"] #save the row an col names
+cts2_mat_cols = colnames(cts2_mat)
+cts2_mat = cts2_mat[,-1] #remove the genes as a column
+cts2_mat <- apply(cts2_mat, 2, as.numeric) #make the matrix numeric
+rownames(cts2_mat) <- cts2_mat_rows #put the row and col names back
+colnames(cts2_mat) <- cts2_mat_cols
+cts_norm = scale(cts2_mat, center=T) #convert to z-score
+rm(cts2, cts2_mat, cts2_mat_cols, cts2_mat_rows)
+```
+
+calc sig scores for all samples
+```{r}
+drugs = c("Etoposide", "Olaparib", "SN-38")
+for(i in 1:3){
+  
+  cur_sig = trimmed_all_filt[drugs[i]][[1]]
+  sig_expr = cts_norm[cur_sig,]
+  sig_expr = (as.data.frame(robustbase::colMedians(sig_expr)))
+  colnames(sig_expr) = "score"
+  sig_expr$id2 = rownames(sig_expr)
+  sig_expr = sig_expr %>% 
+    mutate(score_norm=(score-min(sig_expr$score))/
+                   (max(sig_expr$score)-min(sig_expr$score)))
+  
+  chla9_sig_scores_temp = full_join(sig_expr, 
+                         chla9_samp %>%filter(drug==drugs[i]),
+                         by="id2") %>%
+    select(-id, -pct, -type) %>%
+    mutate(drug=drugs[i])
+  if(i==1){
+    chla9_sig_scores = chla9_sig_scores_temp
+  } else {
+    chla9_sig_scores = rbind(chla9_sig_scores, chla9_sig_scores_temp)
+  }
+  
+  rm(chla9_sig_scores_temp)
+}
+
+chla9_sig_scores = chla9_sig_scores %>%
+  mutate(level = case_when(level=="top"~"Resistant",
+                           level=="bot"~"Sensitive",
+                           TRUE~level))
+```
+
+```{r}
+ggplot(na.omit(chla9_sig_scores),
+       aes(x=level, y=score_norm, col=level, fill=level)) +
+    geom_violin() +
+    geom_boxplot(width=0.2) +
+    scale_y_continuous(limits=c(0,1), breaks=c(0,0.25, 0.5, 0.75, 1)) +
+    scale_color_manual(values=c("#bb4d00", "#0353a4")) +
+    scale_fill_manual(values=c("#ffb4a2", "#cae9ff")) +
+    facet_wrap(~drug, scales="free") +
+    labs(title=paste("Signature Scores by Response Group"),
+         subtitle = paste("All Reps, Trimmed", "Signatures; CHLA9 Cell Line"),
+         col="Response Group", fill="Response Group",
+         x="Response Group", y="Signature Score") +
+    theme(legend.position="none",
+          axis.text=element_text(size=12),
+          axis.title=element_text(size=12))
+  ggsave(here("Figures", "Signatures", "A673 Validation",
+              "trimmed_chla9_sigscorenorm_by_group.png"),
+         width=7, height=3)
+```
+
+
+# Scatter IC50 vs Sig Scores
+
+```{r}
+#etop LM R2 = 0.1184
+summary(lm(formula=score_norm~ec50,
+   data = sig_scores_trimmed %>% filter(drug_name=="Etoposide")))
+#ola LM R2 = 0.06428
+summary(lm(formula=score_norm~ec50,
+   data = sig_scores_trimmed %>% filter(drug_name=="Olaparib")))
+#sn LM R2 = 0.01563
+summary(lm(formula=score_norm~ec50,
+   data = sig_scores_trimmed %>% filter(drug_name=="SN-38")))
+
+
+ggplot(sig_scores_trimmed %>% filter(drug_name!="Vincristine (sulfate)" & drug_name!="Vorinostat"),
+       aes(x=ec50, y=score_norm)) +
+  geom_point(size = 3, col="#5f0f40") +
+  # scale_x_continuous(trans="log10") +
+  scale_y_continuous(limits=c(0,1), breaks=c(0,0.25, 0.5, 0.75, 1)) +
+  geom_smooth(method="lm", col="#5f0f40") +
+  facet_wrap(~drug_name, scales="free") +
+  labs(title=paste("Observed vs Predicted Drug Response"),
+         subtitle = paste("All Reps, Trimmed Signatures; A673 Cell Line"),
+         x="EC50 (uM)", y="Signature Score") +
+    theme(legend.position="none",
+          axis.text=element_text(size=11.5),
+          axis.text.x=element_text(angle=45, hjust=1.3, vjust=1.4),
+          axis.title=element_text(size=12))
+
+  ggsave(here("Figures", "Signatures", "A673 Validation",
+              paste0("trimmed_a673_ec50_v_sigscorenorm.png")),
+         width=7, height=3)
+```

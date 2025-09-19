@@ -1,0 +1,255 @@
+---
+title: "hamilton blue dye test dilution"
+author: "Kristi Lin-Rahardja"
+date: "2023-09-29"
+output: html_document
+---
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(here)
+library(readxl)
+library(patchwork)
+library(tidyverse)
+```
+
+
+# Load Data
+
+```{r}
+spec = read_xlsx(here("Data", "Hamilton Rhodamine Test", "blue_dye_hamilton_testing",
+                          "abs_spectra.xlsx"))[c(34:168),]
+
+raw_data = read_xlsx(here("Data", "Hamilton Rhodamine Test", "blue_dye_hamilton_testing",
+                          "all.xlsx"))
+```
+
+
+# Reformat Data
+
+## Spectrum
+
+```{r}
+colnames(spec) = spec[1,] #set column names appropriately
+spec = spec[-1,] #remove the extra row
+spec[spec == 'OVER'] = "4" #replace "over" w/ the max possible value
+spec[] = lapply(spec, as.numeric) #make the values all numeric
+```
+
+## Absorbance
+
+```{r}
+raw_data[raw_data == 'OVER'] = "4" #replace "over" w/ the max possible value
+#the rest of the reformatting will be done later
+```
+
+
+# Helper Functions
+
+Reformat the data from wide to long and label plate replicates.
+
+```{r}
+reformat_data = function(data){
+  #make theoretical ODs/concentrations
+  x=1
+  vec=rep.int(0, 24)
+  for(i in 1:23){
+    vec[i] = x
+    x=x/2
+  }
+  
+  rep1 = data.frame(t(data[c(1:16), c(2:25)])) %>%
+    mutate(conc = vec)
+  rep2 = data.frame(t(data[c(18:33), c(2:25)])) %>%
+    mutate(conc = vec)
+  rep3 = data.frame(t(data[c(35:50), c(2:25)])) %>%
+    mutate(conc = vec)
+  rep4 = data.frame(t(data[c(52:67), c(2:25)])) %>%
+    mutate(conc = vec)
+  
+  
+  rep1_long = pivot_longer(rep1, cols = c(1:16), names_to = "sample", values_to = "abs") %>%
+    mutate(rep="h348")
+  rep2_long = pivot_longer(rep2, cols = c(1:16), names_to = "sample", values_to = "abs") %>%
+    mutate(rep="h645")
+  rep3_long = pivot_longer(rep3, cols = c(1:16), names_to = "sample", values_to = "abs") %>%
+    mutate(rep="m348")
+  rep4_long = pivot_longer(rep4, cols = c(1:16), names_to = "sample", values_to = "abs") %>%
+    mutate(rep="m645")
+  
+  data_long = rbind(rep1_long, rep2_long)
+  data_long = rbind(data_long, rep3_long)
+  data_long = rbind(data_long, rep4_long)
+  
+  class(data_long$abs) = "numeric"
+  
+  return(data_long)
+}
+```
+
+Plot each plate replicate and stitch them together. Added an x=y line for reference, as well as a loess regression curve for each plate to more clearly compare expected vs observed OD. (This is technically usable for the raw fluorescence reads, but shouldn't be used bc the x-axis ranges from 0-1 and doesn't make sense to use with raw RFU.)
+
+```{r}
+plot_qq = function(data_long, data_type, read_type){
+  p1 = ggplot(data_long %>% filter(rep=="h348"), aes(x=conc, y=abs)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 1 - Hamilton (348nm)"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type, "(348nm)"))
+  p2 = ggplot(data_long %>% filter(rep=="h645"), aes(x=conc, y=abs)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 2 - Hamilton (645nm)"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type, "(645nm)"))
+  p3 = ggplot(data_long %>% filter(rep=="m348"), aes(x=conc, y=abs)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 3 - Manual (348nm)"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type, "(348nm)"))
+  p4 = ggplot(data_long %>% filter(rep=="m645"), aes(x=conc, y=abs)) +
+    # geom_smooth(size=0.6, col="#9d8189") +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    geom_point(alpha=0.3, col="#495057") +
+    geom_abline(slope=1, intercept=0) +
+    theme(legend.position = "none") +
+    labs(title=paste("Plate 4 - Manual (645nm)"),
+         x=paste("Expected", read_type),
+         y=paste("Observed", read_type, "(645nm)"))
+  
+  patched_plots = p1+p2+p3+p4+
+    plot_annotation(title = paste("Blue Dye 384w Serial Dilution -", data_type))
+  
+  return(patched_plots)
+}
+```
+
+
+
+# Analyze Normalized Data
+
+## Reformat & Normalize Raw Abs Data
+
+Skip this for the raw fluorescence reads.
+
+```{r}
+#reformat to long
+raw_data_long = reformat_data(raw_data)
+
+
+
+#normalize, first finding avg of the negative ctrls per plate
+neg_avgs = c(as.vector(colMeans(raw_data_long%>%filter(rep=="h348" & conc==0)%>% select(abs))),
+             as.vector(colMeans(raw_data_long%>%filter(rep=="h645" & conc==0)%>% select(abs))),
+             as.vector(colMeans(raw_data_long%>%filter(rep=="m348" & conc==0)%>% select(abs))),
+             as.vector(colMeans(raw_data_long%>%filter(rep=="m645" & conc==0)%>% select(abs))))
+#subtract by the neg ctrls and divide by the max (positive ctrl)
+h348 = raw_data_long %>%
+  filter(rep=="h348") %>%
+  mutate(abs=(abs-neg_avgs[1])/4)
+h645 = raw_data_long %>%
+  filter(rep=="h645") %>%
+  mutate(abs=(abs-neg_avgs[1])/4)
+m348 = raw_data_long %>%
+  filter(rep=="m348") %>%
+  mutate(abs=(abs-neg_avgs[1])/4)
+m645 = raw_data_long %>%
+  filter(rep=="m645") %>%
+  mutate(abs=(abs-neg_avgs[1])/4)
+#combine the separated dfs
+norm_data = rbind(h348,h645)
+norm_data = rbind(norm_data,m348)
+norm_data = rbind(norm_data,m645)
+rm(h348,h645,m348,m645)
+```
+
+## Plot QQ
+
+```{r}
+#plot qq - raw
+raw_plots = plot_qq(raw_data_long, "Raw Data", "Abs")
+raw_plots #x -axis is the pretend concentration
+
+# ggsave(plot=norm_plots,
+#        filename = here("Data", "Hamilton Rhodamine Test", "blue_dye_hamilton_testing",
+#                        "raw_qq.png"),
+#        width=12, height=10) 
+
+#plot qq - norm
+norm_plots = plot_qq(norm_data, "Normalized Data", "Abs")
+norm_plots
+
+ggsave(plot=norm_plots,
+       filename = here("Data", "Hamilton Rhodamine Test", "blue_dye_hamilton_testing",
+                       "norm_qq.png"),
+       width=12, height=10) 
+#width=12, height=10 for abs, bc there are 4 plots that will be in a 2x2
+#w=18 h=6 for patched 3 plots
+```
+
+## Normalize to manual and plot
+
+Gonna stop using the 645nm reads, since a lot of them are oversaturated anyway.
+
+```{r}
+manual = norm_data %>% filter(rep=="m348")
+# manual_avgs = rep.int(0, 24)
+# concs = unique(manual$conc)
+# 
+# #find avg manual read at each concentration
+# for(i in 1:length(concs)){
+#   manual_avgs[i] = as.vector(colMeans(raw_data_long%>%filter(conc==concs[i])%>% select(abs)))
+#   names(manual_avgs)[i] = concs[i]
+# }
+# 
+# #normalize the hamilton reads by subtracting the manual reads per conc
+ham = norm_data %>% filter(rep=="h348")
+# ham$norm_abs=ham$abs
+# for(i in 1:length(concs)){
+#   temp_vec = (as.vector(ham%>%filter(conc==concs[i])%>%select(abs)))
+#   ham$norm_abs[which(ham$conc==concs[i])] = (temp_vec$abs)-as.vector(manual_avgs[paste(concs[i])])
+# }
+```
+
+```{r}
+colnames(manual)[3] = "m_abs"
+colnames(ham)[3] = "h_abs"
+both=cbind(manual, ham)
+
+summary(both[,1] == both[,5]) #check if conc rows are the same
+summary(both[,2] == both[,6]) #check if samp rows are the same
+both = both[,-c(5,6, 4,8)] #remove duplicate columns
+
+ggplot(both, aes(x=m_abs, y=h_abs)) +
+  geom_point(alpha=0.5, size=2) +
+    geom_abline(slope=1, intercept=0) +
+    # scale_y_continuous(limits = c(0.0001,2), trans="log2") +
+    # scale_x_continuous(limits = c(0.0001,2), trans="log2") +
+    theme(legend.position = "none") +
+    labs(title=paste("Absorbance of Blue Dye (348nm)"),
+         x=paste("Manual Abs"),
+         y=paste("Hamilton Abs"))
+
+ggsave(here("Data", "Hamilton Rhodamine Test", "blue_dye_hamilton_testing",
+            "manual_vs_hamilton_blue_norm.png"))
+```
+

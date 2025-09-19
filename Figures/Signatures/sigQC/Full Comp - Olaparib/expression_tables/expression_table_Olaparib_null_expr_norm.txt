@@ -1,0 +1,7 @@
+Proportion_above_threshold	NA proportion
+LOC100286997	0	0
+ADAMTS18	0	0
+TMEM31	0	0
+MIR7159	0	0
+MAP3K9	1	0
+MIR548BB	0	0

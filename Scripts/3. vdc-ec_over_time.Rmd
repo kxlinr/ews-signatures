@@ -1,0 +1,1028 @@
+---
+title: "Untitled"
+author: "Kristi Lin-Rahardja"
+date: "2024-01-29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r message=FALSE}
+library(here)
+library(readxl)
+library(openxlsx)
+library(patchwork)
+library(lmerTest)
+library(tidyverse)
+
+conflicted::conflict_prefer("select", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+```
+
+# Load Data
+
+## VDC
+
+```{r raw_drc}
+vdc0_raw = read_excel(here("Data", "Tx Responses", "0_WT_vdc_da.xlsx"))[c(40:55),-1]
+vdc1_raw = read_excel(here("Data", "Tx Responses", "1_VDC1_vdc_da.xlsx"))[c(40:55),-1]
+vdc2_raw = read_excel(here("Data", "Tx Responses", "3_VDC2_vdc_da.xlsx"))[c(40:55),-1]
+vdc3_raw = read_excel(here("Data", "Tx Responses", "5_VDC3_vdc_da.xlsx"))[c(40:55),-1]
+vdc4_raw = read_excel(here("Data", "Tx Responses", "7_VDC4_vdc_da.xlsx"))[c(40:55),-1]
+vdc5_raw = read_excel(here("Data", "Tx Responses", "9_VDC5_vdc_da.xlsx"))[c(40:55),-1]
+vdc_pt1_raw = read_excel(here("Data", "Tx Responses", "11_pt1_vdc_da.xlsx"))[c(40:55),-1]
+vdc_pt2_raw = read_excel(here("Data", "Tx Responses", "12_pt2_vdc_da.xlsx"))[c(40:55),-1]
+```
+
+```{r vdc_ec50s}
+vdc_ec50 = rbind(
+  read_excel(here("Data","Tx Responses", "0_WT_vdc-ic50s.xlsx")) %>% mutate(cycle="WT"),
+  read_excel(here("Data","Tx Responses", "1_VDC1_vdc-ic50s.xlsx")) %>% mutate(cycle="VDC1"),
+  read_excel(here("Data","Tx Responses", "3_VDC2_vdc-ic50s.xlsx")) %>% mutate(cycle="VDC2"),
+  read_excel(here("Data","Tx Responses", "5_VDC3_vdc-ic50s.xlsx")) %>% mutate(cycle="VDC3"),
+  read_excel(here("Data","Tx Responses", "7_VDC4_vdc-ic50s.xlsx")) %>% mutate(cycle="VDC4"),
+  read_excel(here("Data","Tx Responses", "9_VDC5_vdc-ic50s.xlsx")) %>% mutate(cycle="VDC5"),
+  read_excel(here("Data","Tx Responses", "11_PT1_vdc-ic50s.xlsx")) %>% mutate(cycle="PT1"),
+  read_excel(here("Data","Tx Responses", "12_PT2_vdc-ic50s.xlsx")) %>% mutate(cycle="PT2")
+)
+
+#per technical replicate
+vdc_ec50_trip = rbind(
+  read_excel(here("Data","Tx Responses", "0_WT_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="WT"),
+  read_excel(here("Data","Tx Responses", "1_VDC1_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="VDC1"),
+  read_excel(here("Data","Tx Responses", "3_VDC2_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="VDC2"),
+  read_excel(here("Data","Tx Responses", "5_VDC3_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="VDC3"),
+  read_excel(here("Data","Tx Responses", "7_VDC4_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="VDC4"),
+  read_excel(here("Data","Tx Responses", "9_VDC5_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="VDC5"),
+  read_excel(here("Data","Tx Responses", "11_PT1_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="PT1"),
+  read_excel(here("Data","Tx Responses", "12_PT2_vdc-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="PT2")
+)
+```
+
+
+## EC
+
+```{r}
+ec0_raw = read_excel(here("Data", "Tx Responses", "0_WT_ec_da.xlsx"))[c(40:55),-1]
+ec1_raw = read_excel(here("Data", "Tx Responses", "2_EC1_ec_da.xlsx"))[c(40:55),-1]
+ec2_raw = read_excel(here("Data", "Tx Responses", "4_EC2_ec_da.xlsx"))[c(40:55),-1]
+ec3_raw = read_excel(here("Data", "Tx Responses", "6_EC3_ec_da.xlsx"))[c(40:55),-1]
+ec4_raw = read_excel(here("Data", "Tx Responses", "8_EC4_ec_da.xlsx"))[c(40:55),-1]
+ec5_raw = read_excel(here("Data", "Tx Responses", "10_EC5_ec_da.xlsx"))[c(40:55),-1]
+ec_pt1_raw = read_excel(here("Data", "Tx Responses", "11_pt1_ec_da.xlsx"))[c(40:55),-1]
+ec_pt2_raw = read_excel(here("Data", "Tx Responses", "12_pt2_ec_da.xlsx"))[c(40:55),-1]
+```
+
+```{r ec_ec50s}
+ec_ec50 = rbind(
+  read_excel(here("Data","Tx Responses", "0_WT_ec-ic50s.xlsx")) %>% mutate(cycle="WT"),
+  read_excel(here("Data","Tx Responses", "2_EC1_ec-ic50s.xlsx")) %>% mutate(cycle="EC1"),
+  read_excel(here("Data","Tx Responses", "4_EC2_ec-ic50s.xlsx")) %>% mutate(cycle="EC2"),
+  read_excel(here("Data","Tx Responses", "6_EC3_ec-ic50s.xlsx")) %>% mutate(cycle="EC3"),
+  read_excel(here("Data","Tx Responses", "8_EC4_ec-ic50s.xlsx")) %>% mutate(cycle="EC4"),
+  read_excel(here("Data","Tx Responses", "10_EC5_ec-ic50s.xlsx")) %>% mutate(cycle="EC5"),
+  read_excel(here("Data","Tx Responses", "11_PT1_ec-ic50s.xlsx")) %>% mutate(cycle="PT1"),
+  read_excel(here("Data","Tx Responses", "12_PT2_ec-ic50s.xlsx")) %>% mutate(cycle="PT2")
+)
+
+ec_ec50_trip = rbind(
+  read_excel(here("Data","Tx Responses", "0_WT_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="WT"),
+  read_excel(here("Data","Tx Responses", "2_EC1_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="EC1"),
+  read_excel(here("Data","Tx Responses", "4_EC2_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="EC2"),
+  read_excel(here("Data","Tx Responses", "6_EC3_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="EC3"),
+  read_excel(here("Data","Tx Responses", "8_EC4_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="EC4"),
+  read_excel(here("Data","Tx Responses", "10_EC5_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="EC5"),
+  read_excel(here("Data","Tx Responses", "11_PT1_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="PT1"),
+  read_excel(here("Data","Tx Responses", "12_PT2_ec-ic50s.xlsx"), sheet="per_tech_rep") %>% mutate(cycle="PT2")
+)
+```
+
+# Helper Function
+
+Duplicated from `vdc-ec_drc_analysis.Rmd`.
+
+```{r}
+reformat_data = function(data, drug_name){
+  
+  #list out the "concentrations" (proportion of Cmax)
+  conc = rep.int(0, 12)
+  x=1
+  for(i in 1:11){
+    conc[i] = x
+    x=x/2
+  }
+  conc=round(conc,13)
+  rm(x)
+  
+  #account for error in drug plating for ec1
+  if(drug_name=="EC1"){
+    conc = conc[c(1,3,4,5,6,7,8,8,9,10,11,12)]
+  }
+  
+  #organize the data by evol. rep
+  data_by_er = list(er1 = data[c(1:3), c(1:12)],
+                 er2 = data[c(4:6), c(1:12)],
+                 er3 = data[c(7:9), c(1:12)],
+                 er4 = data[c(10:12), c(1:12)],
+                 er5 = data[c(13:15), c(1:12)],
+                 er6 = data[c(1:3), c(13:24)],
+                 er7 = data[c(4:6), c(13:24)],
+                 er8 = data[c(7:9), c(13:24)],
+                 er9 = data[c(10:12), c(13:24)],
+                 er10 = data[c(13:15), c(13:24)])
+  
+  #reformat and normalize
+  for(i in 1:10){
+    #subset data
+    temp = data_by_er[[i]]
+    
+    #add concentrations
+    if(i <= 5){ #left side of the plate, R1-5
+      temp = as.data.frame(cbind(t(temp), conc))
+      colnames(temp) = c("V1", "V2", "V3", "dose")
+    } else if(i > 5 & i <= 10){ #right side, R6-10
+      temp = as.data.frame(cbind(t(temp), rev(conc)))
+      colnames(temp) = c("V1", "V2", "V3", "dose")
+    }
+    
+    #reformat
+    temp = pivot_longer(temp, cols=c("V1", "V2", "V3"),
+                      values_to="value",
+                      names_to="rep")
+    temp$er = names(data_by_er)[i]
+    class(temp$dose) = "numeric"
+    class(temp$value) = "numeric"
+    
+    #convert negative numbers into 0
+    temp[which(temp$value<0), "value"] = 0
+    
+    #normalize by the 0 drug (negative ctrl, set the 100% surv)
+    ctrl_av = colMeans(temp %>% filter(dose==0) %>% select(value)) 
+    
+    temp = temp %>%
+      mutate(pct_surv = value/ctrl_av,
+             drug=drug_name,
+             unit="prop_cmax") %>%
+      select(er, drug, dose, unit, rep, pct_surv)
+    
+    #replace the df in the list with the reformatted/normalized one
+    data_by_er[[i]] = temp
+  }
+  
+  #combine all df's in the list into one
+  # data_labeled = do.call("rbind", data_by_er)
+  # data_labeled$er = factor(data_labeled$er,
+  #                          levels=c("er1", "er2", "er3", "er4", "er5",
+  #                                   "er6", "er7", "er8", "er9", "er10"),
+  #                          ordered=TRUE)
+  # 
+  return(data_by_er)
+}
+```
+
+# Process Data
+
+## VDC
+
+```{r}
+vdc0 = reformat_data(vdc0_raw, "VDC0")
+vdc1 = reformat_data(vdc1_raw, "VDC1")
+vdc2 = reformat_data(vdc2_raw, "VDC2")
+vdc3 = reformat_data(vdc3_raw, "VDC3")
+vdc3[["er3"]]$pct_surv=NA #omit certain replicates
+vdc4 = reformat_data(vdc4_raw, "VDC4")
+vdc4[["er1"]]$pct_surv=NA
+vdc4[["er4"]]$pct_surv=NA
+vdc5 = reformat_data(vdc5_raw, "VDC5")
+vdc5[["er6"]]$pct_surv=NA
+vdc_pt1 = reformat_data(vdc_pt1_raw, "PT1")
+vdc_pt1[["er6"]]$pct_surv=NA
+vdc_pt2 = reformat_data(vdc_pt2_raw, "PT2")
+vdc_pt2[["er6"]]$pct_surv=NA
+```
+
+
+
+## EC
+
+```{r}
+ec0 = reformat_data(ec0_raw, "EC0")
+ec1 = reformat_data(ec1_raw, "EC1")
+ec2 = reformat_data(ec2_raw, "EC2")
+ec3 = reformat_data(ec3_raw, "EC3")
+ec4 = reformat_data(ec4_raw, "EC4")
+ec5 = reformat_data(ec4_raw, "EC5")
+ec_pt1 = reformat_data(ec_pt1_raw, "PT1")
+ec_pt1[["er6"]]$pct_surv=NA
+ec_pt2 = reformat_data(ec_pt2_raw, "PT2")
+ec_pt2[["er6"]]$pct_surv=NA
+```
+
+
+# Calculate change in EC50
+
+Calculate both delta (time point - WT) and log2FC (log2(time point / WT))
+
+```{r}
+delta_dr = function(data){
+  
+  ec1 = as.numeric(data %>% filter(er=="er1" & cycle=="WT") %>% select(ec50_avg))
+  ec2 = as.numeric(data %>% filter(er=="er2" & cycle=="WT") %>% select(ec50_avg))
+  ec3 = as.numeric(data %>% filter(er=="er3" & cycle=="WT") %>% select(ec50_avg))
+  ec4 = as.numeric(data %>% filter(er=="er4" & cycle=="WT") %>% select(ec50_avg))
+  ec5 = as.numeric(data %>% filter(er=="er5" & cycle=="WT") %>% select(ec50_avg))
+  ec6 = as.numeric(data %>% filter(er=="er6" & cycle=="WT") %>% select(ec50_avg))
+  ec7 = as.numeric(data %>% filter(er=="er7" & cycle=="WT") %>% select(ec50_avg))
+  ec8 = as.numeric(data %>% filter(er=="er8" & cycle=="WT") %>% select(ec50_avg))
+  ec9 = as.numeric(data %>% filter(er=="er9" & cycle=="WT") %>% select(ec50_avg))
+  ec10 = as.numeric(data %>% filter(er=="er10" & cycle=="WT") %>% select(ec50_avg))
+  
+  ic1 = as.numeric(data %>% filter(er=="er1" & cycle=="WT") %>% select(ic50_avg))
+  ic2 = as.numeric(data %>% filter(er=="er2" & cycle=="WT") %>% select(ic50_avg))
+  ic3 = as.numeric(data %>% filter(er=="er3" & cycle=="WT") %>% select(ic50_avg))
+  ic4 = as.numeric(data %>% filter(er=="er4" & cycle=="WT") %>% select(ic50_avg))
+  ic5 = as.numeric(data %>% filter(er=="er5" & cycle=="WT") %>% select(ic50_avg))
+  ic6 = as.numeric(data %>% filter(er=="er6" & cycle=="WT") %>% select(ic50_avg))
+  ic7 = as.numeric(data %>% filter(er=="er7" & cycle=="WT") %>% select(ic50_avg))
+  ic8 = as.numeric(data %>% filter(er=="er8" & cycle=="WT") %>% select(ic50_avg))
+  ic9 = as.numeric(data %>% filter(er=="er9" & cycle=="WT") %>% select(ic50_avg))
+  ic10 = as.numeric(data %>% filter(er=="er10" & cycle=="WT") %>% select(ic50_avg))
+  
+  data = data %>%
+    mutate(delta_ec = case_when(er == "er1" ~ ec50_avg-ec1,
+                             er == "er2" ~ ec50_avg-ec2,
+                             er == "er3" ~ ec50_avg-ec3,
+                             er == "er4" ~ ec50_avg-ec4,
+                             er == "er5" ~ ec50_avg-ec5,
+                             er == "er6" ~ ec50_avg-ec6,
+                             er == "er7" ~ ec50_avg-ec7,
+                             er == "er8" ~ ec50_avg-ec8,
+                             er == "er9" ~ ec50_avg-ec9,
+                             er == "er10" ~ ec50_avg-ec10),
+           fc_ec = case_when(er == "er1" ~ log(ec50_avg/ec1, base=2),
+                             er == "er2" ~ log(ec50_avg/ec2, base=2),
+                             er == "er3" ~ log(ec50_avg/ec3, base=2),
+                             er == "er4" ~ log(ec50_avg/ec4, base=2),
+                             er == "er5" ~ log(ec50_avg/ec5, base=2),
+                             er == "er6" ~ log(ec50_avg/ec6, base=2),
+                             er == "er7" ~ log(ec50_avg/ec7, base=2),
+                             er == "er8" ~ log(ec50_avg/ec8, base=2),
+                             er == "er9" ~ log(ec50_avg/ec9, base=2),
+                             er == "er10" ~ log(ec50_avg/ec10, base=2)),
+           
+           delta_ic = case_when(er == "er1" ~ ic50_avg-ic1,
+                             er == "er2" ~ ic50_avg-ic2,
+                             er == "er3" ~ ic50_avg-ic3,
+                             er == "er4" ~ ic50_avg-ic4,
+                             er == "er5" ~ ic50_avg-ic5,
+                             er == "er6" ~ ic50_avg-ic6,
+                             er == "er7" ~ ic50_avg-ic7,
+                             er == "er8" ~ ic50_avg-ic8,
+                             er == "er9" ~ ic50_avg-ic9,
+                             er == "er10" ~ ic50_avg-ic10),
+           fc_ic = case_when(er == "er1" ~ log(ic50_avg/ic1, base=2),
+                             er == "er2" ~ log(ic50_avg/ic2, base=2),
+                             er == "er3" ~ log(ic50_avg/ic3, base=2),
+                             er == "er4" ~ log(ic50_avg/ic4, base=2),
+                             er == "er5" ~ log(ic50_avg/ic5, base=2),
+                             er == "er6" ~ log(ic50_avg/ic6, base=2),
+                             er == "er7" ~ log(ic50_avg/ic7, base=2),
+                             er == "er8" ~ log(ic50_avg/ic8, base=2),
+                             er == "er9" ~ log(ic50_avg/ic9, base=2),
+                             er == "er10" ~ log(ic50_avg/ic10, base=2)),
+           )
+  
+  return(data)
+}
+```
+
+## VDC
+
+```{r}
+vdc_ec50 = delta_dr(vdc_ec50)
+```
+
+## EC
+
+```{r}
+ec_ec50 = delta_dr(ec_ec50)
+```
+
+
+# Plot
+
+```{r}
+plot_drc = function(data, drug){
+  
+  scaleFUN <- function(x) sprintf("%.3f", x)
+  
+  data = data %>%
+    mutate(er=toupper(er),
+           er = factor(er, ordered=TRUE,
+                       levels=c("ER1", "ER2", "ER3", "ER4", "ER5",
+                                "ER6", "ER7", "ER8", "ER9", "ER10")),
+           dose=case_when(dose==0 ~ 0.0006, TRUE~dose)) #sub in 0 with a tiny number so it gets plotted
+  
+  plot = ggplot(data, aes(x=dose, y=pct_surv, col=drug)) +
+    stat_summary(fun="mean", geom="point", size=2, alpha=0.9) +
+    stat_summary(fun="mean", geom="line", size=0.7, alpha=0.6) +
+    scale_x_continuous(trans="log2", labels=scaleFUN) +
+    scale_color_manual(values=c("#cad2c5", "#84a98c", "#52796f", "#354f52", "#073b4c", "navy", "#212529", "black")) +
+    labs(color="Drug",
+         title = paste0(drug, " Dose Response Over Evolutionary Time"),
+         y="Survival",
+         x="Dose") +
+    theme(axis.text.x = element_text(angle = 25, hjust=1)) +
+    facet_wrap(~er)
+  
+  return(plot)
+}
+```
+
+## VDC
+
+Drug response curves faceted by ER
+
+```{r}
+vdc_plot = plot_drc(data = rbind(do.call("rbind", vdc0),
+                                 do.call("rbind", vdc1),
+                                 do.call("rbind", vdc2),
+                                 do.call("rbind", vdc3),
+                                 do.call("rbind", vdc4),
+                                 do.call("rbind", vdc5),
+                                 do.call("rbind", vdc_pt1),
+                                 do.call("rbind", vdc_pt2)
+                                 ),
+                    drug="VDC")
+
+vdc_plot
+```
+
+
+EC50 over time as a line graph
+
+```{r}
+vdc_ec50 = vdc_ec50 %>%
+  mutate(er = factor(er, ordered=TRUE,
+                     levels=c("er1", "er2", "er3", "er4", "er5",
+                              "er6", "er7", "er8", "er9", "er10")),
+         cycle = factor(cycle, ordered=TRUE,
+                        levels=c("WT", "VDC1", "EC1", "VDC2", "EC2", "VDC3",
+                                 "EC3", "VDC4", "EC4", "VDC5", "EC5", "PT1", "PT2")),
+         cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10,
+                               cycle=="PT1"~11,
+                               cycle=="PT2"~12))
+
+y_decimal <- function(x) sprintf("%.4f", x) #set sig figs for axis ticks
+x_decimal <- function(x) sprintf("%.0f", x)
+
+ggplot(vdc_ec50, aes(x=cycle_num, y=ec50_avg, col=er)) +
+  
+  scale_x_continuous(limits = c(0,10), labels=x_decimal, breaks=seq(0,10)) +
+  scale_y_continuous(trans="log2", labels=y_decimal, limits = c(0.0001, 0.5),
+                     breaks=c(0.0001, 0.001, 0.01, 0.1, 0.5)) +
+  
+  annotate("rect", xmin = -Inf, 
+           xmax = 10, 
+           ymin = log(min(na.omit(vdc_ec50 %>%
+                                    filter(er=="er8"|er=="er9"|er=="er10")
+                                  %>% select(ec50_avg))
+                          ),
+                      base=2), 
+           ymax = log(max(na.omit(vdc_ec50 %>%
+                                    filter(er=="er8"|er=="er9"|er=="er10")
+                                  %>% select(ec50_avg))
+                          ),
+                      base=2), 
+           fill = "black", alpha = .3, color = NA) +
+  
+  geom_point(alpha=0.7, size=2.5) +
+  geom_line(alpha=0.7, size=1, 
+            data=vdc_ec50[!is.na(vdc_ec50$ec50_avg),]) +
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  
+  labs(title="Log2(EC50) of VDC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(EC50) (proportion of Cmax)",
+       col="Evol. Replicate") +
+  theme(axis.text=element_text(size=15),
+        axis.title=element_text(size=15),
+        legend.position="none",
+        title=element_text(size=10))
+
+ggsave(here("Figures", "VDC-EC Response", "vdc_ec50_over_time_log2.png"),
+       width=5, height=4)
+
+#ic50
+ggplot(vdc_ec50, aes(x=cycle_num, y=ic50_avg, col=er)) +
+    annotate("rect", xmin = -Inf, 
+           xmax = Inf, ymin = -Inf, 
+           ymax = max(na.omit(vdc_ec50 %>% filter(er=="er8"|er=="er9"|er=="er10") %>% select(ic50_avg))), 
+           fill = "black", alpha = .3, color = NA) +
+  
+  geom_point(alpha=0.6, size=2.5) +
+  geom_line(alpha=0.6,size=1, 
+            data=vdc_ec50[!is.na(vdc_ec50$ic50_avg),]) +
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  scale_x_continuous(limits=c(0,10), labels=x_decimal, breaks=seq(0,10)) +
+  scale_y_continuous(trans="log2", labels=y_decimal) +
+  labs(title="Log2(IC50) of VDC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(IC50) (proportion of Cmax)",
+       col="Evol. Replicate") +
+  theme(axis.text=element_text(size=15),
+        axis.title=element_text(size=15),
+        legend.position="none",
+        title=element_text(size=10))
+
+ggsave(here("Figures", "VDC-EC Response", "vdc_ic50_over_time_log2.png"),
+       width=6, height=4)
+```
+
+```{r}
+vdc_ec50_trip = vdc_ec50_trip %>%
+  mutate(er = factor(er, ordered=TRUE,
+                     levels=c("er1", "er2", "er3", "er4", "er5",
+                              "er6", "er7", "er8", "er9", "er10")),
+         cycle = factor(cycle, ordered=TRUE,
+                        levels=c("WT", "VDC1", "EC1", "VDC2", "EC2", "VDC3",
+                                 "EC3", "VDC4", "EC4", "VDC5", "EC5", "PT1", "PT2")),
+         cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10,
+                               cycle=="PT1"~11,
+                               cycle=="PT2"~12))
+
+ggplot(vdc_ec50_trip %>% filter(cycle_num <= 10),
+       aes(x=cycle, y=log(ec50, base=2), 
+           col=er, fill=er)) +
+  scale_y_continuous(labels=function(x) sprintf("%.0f", x)) +
+  
+  geom_boxplot(size=1, width=1, aes(group=interaction(cycle, er))) +
+  geom_jitter(aes(group = interaction(cycle_num, er)), 
+              position = position_jitterdodge(jitter.width = 0.2, dodge.width = 1), 
+              size = 3, alpha = 0.8) +
+  
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  scale_fill_manual(values=c("#fca6a7", "#f9b895", "#fce7b5", "#c4dcb1", "#87c2fd",
+                                   "#d5b9ef", "#ffadce", "#bbc0c4", "#86919d", "#525252")) +
+
+  labs(title="Log2(EC50) of VDC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(EC50) (proportion of Cmax)",
+       col="Evol. Replicate",
+       fill="Evol. Replicate") +
+  theme(text=element_text(size=20),
+        axis.text=element_text(size=15))
+
+ggsave(here("Figures", "VDC-EC Response", "vdc_ec50_over_time_log2_boxplot.png"),
+       width=20, height=10)
+
+
+
+ggplot(vdc_ec50_trip %>% filter(cycle_num <= 10),
+       aes(x=cycle_num, y=log(ec50, base=2), 
+           col=er)) +
+  scale_y_continuous(labels=function(x) sprintf("%.0f", x)) +
+  
+  geom_jitter() +
+  stat_summary(fun="mean", geom="line", size=1, alpha=0.6) +
+  
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  scale_fill_manual(values=c("#fca6a7", "#f9b895", "#fce7b5", "#c4dcb1", "#87c2fd",
+                                   "#d5b9ef", "#ffadce", "#bbc0c4", "#86919d", "#525252")) +
+
+  labs(title="Log2(EC50) of VDC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(EC50) (proportion of Cmax)",
+       col="Evol. Replicate",
+       fill="Evol. Replicate") +
+  theme(text=element_text(size=20),
+        axis.text=element_text(size=15))
+```
+
+
+
+Heatmap of change in EC50 from wildtype
+
+```{r}
+#format for pheatmap
+vdc_ec50_mat_delta = pivot_wider(vdc_ec50,# %>% filter(cycle != "PT1" & cycle != "PT2"),
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=delta_ec)
+vdc_ec50_mat_fc = pivot_wider(vdc_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=fc_ec)
+
+rows = paste0(vdc_ec50_mat_delta$cycle)
+vdc_ec50_mat_delta = vdc_ec50_mat_delta %>% select(-cycle)
+rownames(vdc_ec50_mat_delta) = toupper(rows)
+colnames(vdc_ec50_mat_delta) = toupper(colnames(vdc_ec50_mat_delta))
+
+rows = paste0(vdc_ec50_mat_fc$cycle)
+vdc_ec50_mat_fc = vdc_ec50_mat_fc %>% select(-cycle)
+rownames(vdc_ec50_mat_fc) = toupper(rows)
+colnames(vdc_ec50_mat_fc) = toupper(colnames(vdc_ec50_mat_fc))
+vdc_ec50_mat_fc[8, 5] = NA #censor pt2 er5
+
+
+#set palette and breaks
+pal <- colorRampPalette(c("#023e8a", "white", "#c1121f"))(25)
+myBreaks <- c(seq(min(vdc_ec50$delta_ec, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(vdc_ec50$delta_ec, na.rm = T)/25, max(vdc_ec50$delta_ec, na.rm = T), length.out=floor(25/2)))
+
+#delta
+pheatmap::pheatmap(vdc_ec50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Delta)",
+                   main="Change in VDC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(vdc_ec50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Delta)",
+                   main="Change in VDC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "vdc_heatmap_delta.png"))
+
+
+#fc
+myBreaks <- c(seq(min(vdc_ec50$fc_ec, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(vdc_ec50$fc_ec, na.rm = T)/25, max(vdc_ec50$fc_ec, na.rm = T), length.out=floor(25/2)))
+pheatmap::pheatmap(vdc_ec50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Log2FC)",
+                   main="Log2 Fold-Change in VDC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(vdc_ec50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Log2FC)",
+                   main="Log2 Fold-Change in VDC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "vdc_heatmap_fc.png"))
+```
+
+Heatmap of change in IC50 from wildtype
+
+```{r}
+#format for pheatmap
+vdc_ic50_mat_delta = pivot_wider(vdc_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=delta_ic)
+vdc_ic50_mat_fc = pivot_wider(vdc_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=fc_ic)
+
+rows = paste0(vdc_ic50_mat_delta$cycle)
+vdc_ic50_mat_delta = vdc_ic50_mat_delta %>% select(-cycle)
+rownames(vdc_ic50_mat_delta) = toupper(rows)
+colnames(vdc_ic50_mat_delta) = toupper(colnames(vdc_ic50_mat_delta))
+
+rows = paste0(vdc_ic50_mat_fc$cycle)
+vdc_ic50_mat_fc = vdc_ic50_mat_fc %>% select(-cycle)
+rownames(vdc_ic50_mat_fc) = toupper(rows)
+colnames(vdc_ic50_mat_fc) = toupper(colnames(vdc_ic50_mat_fc))
+vdc_ic50_mat_fc[8, 5] = NA #censor pt2 er5
+
+#set palette and breaks
+myBreaks <- c(seq(min(vdc_ec50$delta_ic, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(vdc_ec50$delta_ic, na.rm = T)/25, max(vdc_ec50$delta_ic, na.rm = T), length.out=floor(25/2)))
+
+#delta
+pheatmap::pheatmap(vdc_ic50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Delta)",
+                   main="Change in VDC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(vdc_ic50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Delta)",
+                   main="Change in VDC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "vdc_ic_heatmap_delta.png"))
+
+
+#fc
+myBreaks <- c(seq(min(vdc_ec50$fc_ic, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(vdc_ec50$fc_ic, na.rm = T)/25, max(vdc_ec50$fc_ic, na.rm = T), length.out=floor(25/2)))
+pheatmap::pheatmap(vdc_ic50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Log2FC)",
+                   main="Log2 Fold-Change in VDC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(vdc_ic50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Log2FC)",
+                   main="Log2 Fold-Change in VDC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "vdc_ic_heatmap_fc.png"))
+```
+
+### Statistical Test
+
+Compare experimental to control EC50 over time with a linear mixed effects model.
+
+```{r}
+#add replicate grouping
+vdc_ec50_trip = vdc_ec50_trip %>%
+  mutate(group = case_when(er=="er8"~"control",
+                           er=="er9"~"control",
+                           er=="er10"~"control",
+                           TRUE~"experimental"))
+#run the model
+vdc_lme = lmerTest::lmer(ec50 ~ group * cycle_num + (1|er), 
+                data = vdc_ec50_trip)
+summary(vdc_lme)
+```
+No statistical significance with any of the predictors, including between experimental or control groups.
+
+
+Compare experimental to control EC50 at just the end point, using a t-test
+
+```{r}
+vdc_tt = t.test(ec50 ~ group, 
+                data=vdc_ec50_trip %>% filter(cycle_num==9),
+                alternative="two.sided", paired=F, var.equal=F)
+vdc_tt$p.value
+
+ggplot(vdc_ec50_trip %>% filter(cycle_num==9),
+       aes(x=group, y=ec50)) +
+  geom_boxplot() +
+  geom_jitter(aes(col=er), width=0.3, size=3, alpha=0.8) +
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  labs(title="VDC EC50s at Experiment's End",
+       subtitle=paste0("Welch's T-test p=",round(vdc_tt$p.value, 5)),
+       x="Replicate Group", y="EC50", col="Evol. Rep") +
+  theme(text = element_text(size=15),
+        axis.text=element_text(size=12))
+ggsave(here("Figures", "VDC-EC Response", "vdc_end_ec50s.png"),
+       height=6, width=8)
+```
+
+
+
+## EC
+
+Drug response curves faceted by ER
+
+```{r}
+ec_plot = plot_drc(data = rbind(do.call("rbind", ec0),
+                                do.call("rbind", ec1),
+                                do.call("rbind", ec2),
+                                do.call("rbind", ec3),
+                                do.call("rbind", ec4),
+                                do.call("rbind", ec5)
+                                ),
+                    drug="EC")
+
+ec_plot
+```
+
+EC50 over time as a line graph
+
+```{r}
+ec_ec50 = ec_ec50 %>%
+  mutate(er = factor(er, ordered=TRUE,
+                     levels=c("er1", "er2", "er3", "er4", "er5",
+                              "er6", "er7", "er8", "er9", "er10")),
+         cycle = factor(cycle, ordered=TRUE,
+                        levels=c("WT", "VDC1", "EC1", "VDC2", "EC2", "VDC3",
+                                 "EC3", "VDC4", "EC4", "VDC5", "EC5", "PT1", "PT2")),
+         cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10,
+                               cycle=="PT1"~11,
+                               cycle=="PT2"~12))
+#ec50
+ggplot(ec_ec50, aes(x=cycle_num, y=ec50_avg, col=er)) +
+  annotate("rect", xmin = -Inf, #add highlight under highest ctrl rep EC50
+           xmax = Inf, ymin = -Inf, 
+           ymax = max(na.omit(ec_ec50 %>% filter(er=="er8"|er=="er9"|er=="er10") %>% select(ec50_avg))), 
+           fill = "black", alpha = .3, color = NA) +
+  
+  geom_point(alpha=0.6, size=2.5) +
+  geom_line(alpha=0.6, size=1, 
+            data=ec_ec50[!is.na(ec_ec50$ec50_avg),]) +
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  scale_x_continuous(limits=c(0,10), labels=x_decimal, breaks=seq(0,10))+
+  scale_y_continuous(trans="log2", labels=y_decimal,
+                     breaks=c(0.001, 0.01, 0.1, 0.5))+
+  labs(title="Log2(EC50) of EC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(EC50) (proportion of Cmax)",
+       col="Evol. Replicate") +
+  theme(axis.text=element_text(size=15),
+        axis.title=element_text(size=15),
+        legend.position="none",
+        title=element_text(size=10))
+
+ggsave(here("Figures", "VDC-EC Response", "ec_ec50_over_time_log2.png"),
+       width=5, height=4)
+
+
+#ic50
+ggplot(ec_ec50, aes(x=cycle_num, y=ic50_avg, col=er)) +
+  annotate("rect", xmin = -Inf, 
+           xmax = Inf, ymin = -Inf, 
+           ymax = max(na.omit(ec_ec50 %>% filter(er=="er8"|er=="er9"|er=="er10") %>% select(ic50_avg))), 
+           fill = "black", alpha = .3, color = NA) +geom_point(alpha=0.6, size=2) +
+  geom_line(alpha=0.6, size=1, 
+            data=ec_ec50[!is.na(ec_ec50$ic50_avg),]) +
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  scale_x_continuous(limits=c(0,10), labels=x_decimal, breaks=seq(0,10))+
+  scale_y_continuous(trans="log2", labels=y_decimal)+
+  labs(title="Log2(IC50) of EC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(IC50) (proportion of Cmax)",
+       col="Evol. Replicate")
+
+ggsave(here("Figures", "VDC-EC Response", "ec_ic50_over_time_log2.png"),
+       width=6, height=4)
+```
+
+boxplot
+```{r}
+ec_ec50_trip = ec_ec50_trip %>%
+  mutate(er = factor(er, ordered=TRUE,
+                     levels=c("er1", "er2", "er3", "er4", "er5",
+                              "er6", "er7", "er8", "er9", "er10")),
+         cycle = factor(cycle, ordered=TRUE,
+                        levels=c("WT", "VDC1", "EC1", "VDC2", "EC2", "VDC3",
+                                 "EC3", "VDC4", "EC4", "VDC5", "EC5", "PT1", "PT2")),
+         cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10,
+                               cycle=="PT1"~11,
+                               cycle=="PT2"~12))
+
+ggplot(ec_ec50_trip %>% filter(cycle_num <= 10),
+       aes(x=cycle, y=log(ec50, base=2), 
+           col=er, fill=er)) +
+  scale_y_continuous(labels=function(x) sprintf("%.0f", x)) +
+  
+  geom_boxplot(size=1, width=1, aes(group=interaction(cycle, er))) +
+  geom_jitter(aes(group = interaction(cycle_num, er)), 
+              position = position_jitterdodge(jitter.width = 0.2, dodge.width = 1), 
+              size = 3, alpha = 0.8) +
+
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  scale_fill_manual(values=c("#fca6a7", "#f9b895", "#fce7b5", "#c4dcb1", "#87c2fd",
+                                   "#d5b9ef", "#ffadce", "#bbc0c4", "#86919d", "#525252")) +
+
+  labs(title="Log2(EC50) of EC Throughout Experimental Time",
+       x="Treatment Cycle Number",
+       y="Log2(EC50) (proportion of Cmax)",
+       col="Evol. Replicate",
+       fill="Evol. Replicate") +
+  theme(text=element_text(size=20),
+        axis.text=element_text(size=15))
+
+ggsave(here("Figures", "VDC-EC Response", "ec_ec50_over_time_log2_boxplot.png"),
+       width=20, height=10)
+```
+
+
+Heatmap of change in EC50 from wildtype
+
+```{r}
+#format for pheatmap
+ec_ec50_mat_delta = pivot_wider(ec_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=delta_ec)
+ec_ec50_mat_fc = pivot_wider(ec_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=fc_ec)
+
+rows = paste0(ec_ec50_mat_delta$cycle)
+ec_ec50_mat_delta = ec_ec50_mat_delta %>% select(-cycle)
+rownames(ec_ec50_mat_delta) = toupper(rows)
+colnames(ec_ec50_mat_delta) = toupper(colnames(ec_ec50_mat_delta))
+
+rows = paste0(ec_ec50_mat_fc$cycle)
+ec_ec50_mat_fc = ec_ec50_mat_fc %>% select(-cycle)
+rownames(ec_ec50_mat_fc) = toupper(rows)
+colnames(ec_ec50_mat_fc) = toupper(colnames(ec_ec50_mat_fc))
+ec_ec50_mat_fc[8, 5] = NA #censor pt2 er5
+
+#set palette and breaks
+pal <- colorRampPalette(c("#023e8a", "white", "#c1121f"))(25)
+myBreaks <- c(seq(min(ec_ec50$delta_ec, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(ec_ec50$delta_ec, na.rm = T)/25, max(ec_ec50$delta_ec, na.rm = T), length.out=floor(25/2)))
+
+#delta
+pheatmap::pheatmap(ec_ec50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Delta)",
+                   main="Change in EC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(ec_ec50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Delta)",
+                   main="Change in EC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "ec_heatmap_delta.png"))
+
+
+#fc
+myBreaks <- c(seq(min(ec_ec50$fc_ec, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(ec_ec50$fc_ec, na.rm = T)/25, max(ec_ec50$fc_ec, na.rm = T), length.out=floor(25/2)))
+pheatmap::pheatmap(ec_ec50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Log2FC)",
+                   main="Log2 Fold-Change in EC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(ec_ec50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in EC50 (Log2FC)",
+                   main="Log2 Fold-Change in EC EC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "ec_heatmap_fc.png"))
+```
+
+Heatmap of change in IC50 from wildtype
+
+```{r}
+#format for pheatmap
+ec_ic50_mat_delta = pivot_wider(ec_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=delta_ic)
+ec_ic50_mat_fc = pivot_wider(ec_ec50,
+                           id_cols=cycle,
+                           names_from=er,
+                           values_from=fc_ic)
+
+rows = paste0(ec_ic50_mat_delta$cycle)
+ec_ic50_mat_delta = ec_ic50_mat_delta %>% select(-cycle)
+rownames(ec_ic50_mat_delta) = toupper(rows)
+colnames(ec_ic50_mat_delta) = toupper(colnames(ec_ic50_mat_delta))
+
+rows = paste0(ec_ic50_mat_fc$cycle)
+ec_ic50_mat_fc = ec_ic50_mat_fc %>% select(-cycle)
+rownames(ec_ic50_mat_fc) = toupper(rows)
+colnames(ec_ic50_mat_fc) = toupper(colnames(ec_ic50_mat_fc))
+ec_ic50_mat_fc[8, 5] = NA #censor pt2 er5
+
+#set palette and breaks
+myBreaks <- c(seq(min(ec_ec50$delta_ic, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(ec_ec50$delta_ic, na.rm = T)/25, max(ec_ec50$delta_ic, na.rm = T), length.out=floor(25/2)))
+
+#delta
+pheatmap::pheatmap(ec_ic50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Delta)",
+                   main="Change in EC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(ec_ic50_mat_delta,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Delta)",
+                   main="Change in EC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "ec_ic_heatmap_delta.png"))
+
+
+#fc
+myBreaks <- c(seq(min(ec_ec50$fc_ic, na.rm = T), 0, length.out=ceiling(25/2) + 1), 
+              seq(max(ec_ec50$fc_ic, na.rm = T)/25, max(ec_ec50$fc_ic, na.rm = T), length.out=floor(25/2)))
+pheatmap::pheatmap(ec_ic50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Log2FC)",
+                   main="Log2 Fold-Change in EC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks,
+                   na_col="black")
+
+pheatmap::pheatmap(ec_ic50_mat_fc,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change in IC50 (Log2FC)",
+                   main="Log2 Fold-Change in EC IC50 Over Evolutionary Time",
+                   color = pal, breaks=myBreaks, na_col="black",
+                   filename = here("Figures", "VDC-EC Response",
+                            "ec_ic_heatmap_fc.png"))
+```
+
+### Statistical Testing
+
+```{r}
+#add replicate grouping
+ec_ec50_trip = ec_ec50_trip %>%
+  mutate(group = case_when(er=="er8"~"control",
+                           er=="er9"~"control",
+                           er=="er10"~"control",
+                           TRUE~"experimental"))
+#run the model
+ec_lme <- lmerTest::lmer(ec50 ~ group * cycle_num + (1|er), 
+                data = ec_ec50_trip)
+summary(ec_lme)
+```
+
+no statistical significant here either
+
+
+Compare experimental to control EC50 at just the end point, using a t-test
+
+```{r}
+ec_tt = t.test(ec50 ~ group, 
+                data=ec_ec50_trip %>% filter(cycle_num==10),
+                alternative="two.sided", paired=F, var.equal=F)
+ec_tt$p.value
+
+ggplot(ec_ec50_trip %>% filter(cycle_num==10),
+       aes(x=group, y=ec50)) +
+  geom_boxplot() +
+  geom_jitter(aes(col=er), width=0.3, size=3, alpha=0.8) +
+  scale_color_manual(values=c("#f94144", "#f3722c", "#f9c74f", "#90be6d", "#0466c8",
+                                   "#7b2cbf", "#ff758f", "#6c757d", "#343a40", "#0f0f0f")) +
+  labs(title="EC EC50s at Experiment's End",
+       subtitle=paste0("Welch's T-test p=",round(ec_tt$p.value, 9)),
+       x="Replicate Group", y="EC50", col="Evol. Rep") +
+  theme(text = element_text(size=15),
+        axis.text=element_text(size=12))
+ggsave(here("Figures", "VDC-EC Response", "ec_end_ec50s.png"),
+       height=6, width=8)
+```

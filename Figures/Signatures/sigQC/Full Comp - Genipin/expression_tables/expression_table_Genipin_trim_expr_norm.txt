@@ -1,0 +1,9 @@
+Proportion_above_threshold	NA proportion
+ALG5	1	0
+CDHR2	1	0
+DPY19L2P1	1	0
+GLMN	1	0
+MTERF1	1	0
+PLCG1-AS1	1	0
+PRB4	0.972602739726027	0
+TRMT2B	1	0

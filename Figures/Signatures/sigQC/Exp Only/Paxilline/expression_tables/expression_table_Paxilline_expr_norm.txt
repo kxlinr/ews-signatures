@@ -1,0 +1,7 @@
+Proportion_above_threshold	NA proportion
+ATXN7L1	1	0
+LENG9	1	0
+RASD2	1	0
+RNF24	1	0
+RPL22	1	0
+WIZ	1	0

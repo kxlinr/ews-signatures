@@ -1,0 +1,611 @@
+---
+title: "hamilton calibration curve"
+author: "Kristi Lin-Rahardja"
+date: "2023-11-01"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r message=FALSE}
+library(here)
+library(readxl)
+library(patchwork)
+# library(segmented) #for piecewise linear regression
+library(tidyverse)
+```
+
+
+# data
+
+rhodamine dilutions
+```{r}
+man = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                   "RhodamineB_384w_manual_full_tipchange.xlsx"))[c(50:65),c(2:25)]
+
+ham = read_xlsx(here("Data", "Hamilton Rhodamine Test", "fluor",
+                            "RhodamineB_384w_blowoutvol5.xlsx"))[c(50:65),]
+```
+
+drug response
+```{r}
+dr_man_raw = read_xlsx(here("Data", "0_WT_vdc_ec_manual.xlsx"))[c(34:49),c(2:25)]
+
+dr_ham_raw = read_xlsx(here("Data", "0_WT_vdc_ec_hamilton.xlsx"))[c(34:49),c(2:25)]
+```
+
+
+## reformatting dilution data
+
+```{r}
+reformat_data = function(data){
+  #make theoretical ODs/concentrations
+  x=1
+  vec=rep.int(0, 24)
+  for(i in 1:23){
+    vec[i] = x
+    x=x/2
+  }
+  vec=round(vec, 13)
+  
+  rep1 = data.frame(t(data[c(1:16), c(2:25)])) %>%
+    mutate(conc = vec)
+  
+  rep1_long = pivot_longer(rep1, cols = c(1:16),
+                           names_to = "sample",
+                           values_to = "rfu")
+  
+  data_long=rep1_long
+  
+  class(data_long$rfu) = "numeric"
+  
+  return(data_long)
+}
+```
+
+manual dilution data
+```{r}
+x=1
+vec=rep.int(0, 24)
+for(i in 1:23){
+  vec[i] = x
+  x=x/2
+}
+vec=round(vec, 13)
+
+man_t = as.data.frame(t(man)) %>%
+  mutate(conc=vec)
+man_long = pivot_longer(man_t, cols = c(1:16),
+                        names_to = "rep",
+                        values_to = "rfu")
+
+class(man_long$rfu) = "numeric"
+  
+rm(man, man_t)
+
+#normalize
+n_av1 = as.numeric(colMeans(man_long %>%
+  filter(conc==0) %>%
+  select(rfu)))
+
+p_av1 = as.numeric(colMeans(man_long %>%
+  filter(conc==1) %>%
+  select(rfu)))
+
+man_norm = man_long %>%
+  mutate(rfu_norm = (rfu-n_av1)/p_av1) %>%
+  mutate(rfu_norm_s = case_when((rfu_norm < 0) ~ 0,
+                                TRUE ~ rfu_norm))
+```
+
+most recent hamilton data
+```{r}
+ham_long = reformat_data(ham)
+
+n_av2 = as.numeric(colMeans(ham_long %>%
+  filter(conc==0) %>%
+  select(rfu)))
+p_av2 = as.numeric(colMeans(ham_long %>%
+  filter(conc==1) %>%
+  select(rfu)))
+
+ham_norm = ham_long %>%
+  mutate(rfu_norm_h = (rfu-n_av2)/p_av2) %>%
+  mutate(rfu_norm_hs = case_when((rfu_norm_h < 0) ~ 0,
+                                TRUE ~ rfu_norm_h))
+```
+
+merge data
+```{r}
+#add prev data
+merge = cbind(man_norm, ham_norm)
+merge = merge[,-c(3,4,6,7,8,9)]
+
+colnames(merge) = c("conc", "rep", "manual", "hamilton")
+
+rm(ham_long, man_long, ham, ham_norm, man_norm)
+rm(n_av1, n_av2, p_av1, p_av2, vec, x)
+```
+
+plot all points
+```{r}
+ggplot(merge, aes(x=manual, y=hamilton)) +
+  geom_point() +
+  geom_abline(slope=1)
+```
+
+average all the replicates for each conc
+```{r}
+merge_av = merge %>%
+  group_by(conc) %>%
+  summarise_at(vars(manual, hamilton), list(name = mean)) %>%
+  mutate(manual = manual_name, hamilton=hamilton_name) %>%
+  select(conc, manual, hamilton)
+```
+
+plot again
+```{r}
+ggplot(merge_av, aes(x=manual, y=hamilton)) +
+  geom_point() +
+  geom_abline(slope=1)
+```
+
+
+combine the manual and hamilton columns
+```{r}
+merge_longer = pivot_longer(merge, cols=c("manual", "hamilton"),
+                            names_to="method", values_to = "rfu_norm")
+```
+
+plot yet a third time but with theoretical conc on the x axis
+```{r}
+ggplot(merge_longer, aes(x=conc, y=rfu_norm, col=method)) +
+  geom_point() +
+  geom_abline(slope=1) +
+  scale_color_manual(values=c("darkred", "navy")) +
+  facet_wrap(~method) +
+  theme(legend.position="none") +
+  scale_x_continuous(trans="log2", limits=c(0.000001, 1)) +
+  scale_y_continuous(trans="log2", limits=c(0.000001, 1))
+```
+
+
+
+# try to calibrate drug resp data
+
+## reformat dr
+copied from combo_analysis.Rmd
+
+```{r}
+conc = rep.int(0, 24)
+x=1
+for(i in 1:23){
+  conc[i] = x
+  x=x/2
+}
+conc=round(conc, 13)
+rm(x)
+```
+
+```{r}
+#relabel axes
+rownames(dr_man_raw) = c("vdc_1","vdc_2","vdc_3","vdc_4","vdc_5",
+                      "ec_1","ec_2","ec_3","ec_4","ec_5",
+                      "vdcc_1","vdcc_2","vdcc_3","ecc_1","ecc_2","ecc_3")
+rownames(dr_ham_raw) = c("vdc_1","vdc_2","vdc_3","vdc_4","vdc_5",
+                      "ec_1","ec_2","ec_3","ec_4","ec_5",
+                      "vdcc_1","vdcc_2","vdcc_3","ecc_1","ecc_2","ecc_3")
+
+colnames(dr_man_raw) = conc
+colnames(dr_ham_raw) = conc
+
+dr_man_raw$sample = rownames(dr_man_raw)
+dr_ham_raw$sample = rownames(dr_ham_raw)
+```
+
+```{r}
+dr_man_raw_long = pivot_longer(dr_man_raw, cols=seq(1:24), 
+                   names_to = "conc", values_to="lumi") %>%
+  mutate(lumi = as.numeric(lumi)) %>%
+  separate(col=sample, into=c("drug", "rep"), sep="_")
+dr_ham_raw_long = pivot_longer(dr_ham_raw, cols=seq(1:24), 
+                   names_to = "conc", values_to="lumi") %>%
+  mutate(lumi = as.numeric(lumi)) %>%
+  separate(col=sample, into=c("drug", "rep"), sep="_")
+```
+
+
+# Normalize Data
+
+```{r}
+vdc_man_pos = as.numeric(colMeans(dr_man_raw_long%>%filter(conc=="0" & drug=="vdc")%>%select(lumi)))
+ec_man_pos = as.numeric(colMeans(dr_man_raw_long%>%filter(conc=="0" & drug=="ec")%>%select(lumi)))
+vdcc_man_pos = as.numeric(colMeans(dr_man_raw_long%>%filter(conc=="0" & drug=="vdcc")%>%select(lumi)))
+ecc_man_pos = as.numeric(colMeans(dr_man_raw_long%>%filter(conc=="0" & drug=="ecc")%>%select(lumi)))
+
+vdc_ham_pos = as.numeric(colMeans(dr_ham_raw_long%>%filter(conc=="0" & drug=="vdc")%>%select(lumi)))
+ec_ham_pos = as.numeric(colMeans(dr_ham_raw_long%>%filter(conc=="0" & drug=="ec")%>%select(lumi)))
+vdcc_ham_pos = as.numeric(colMeans(dr_ham_raw_long%>%filter(conc=="0" & drug=="vdcc")%>%select(lumi)))
+ecc_ham_pos = as.numeric(colMeans(dr_ham_raw_long%>%filter(conc=="0" & drug=="ecc")%>%select(lumi)))
+```
+
+```{r}
+vdc_man_norm = dr_man_raw_long %>%
+  filter(drug=="vdc") %>%
+  mutate(lumi_norm = lumi/vdc_man_pos,
+         method="manual")
+vdcc_man_norm = dr_man_raw_long %>%
+  filter(drug=="vdcc") %>%
+  mutate(lumi_norm = lumi/vdcc_man_pos,
+         method="manual")
+ec_man_norm = dr_man_raw_long %>%
+  filter(drug=="ec") %>%
+  mutate(lumi_norm = lumi/ec_man_pos,
+         method="manual")
+ecc_man_norm = dr_man_raw_long %>%
+  filter(drug=="ecc") %>%
+  mutate(lumi_norm = lumi/ecc_man_pos,
+         method="manual")
+
+#combine the separated dfs
+norm_data = rbind(vdc_man_norm,vdcc_man_norm)
+norm_data = rbind(norm_data,ec_man_norm)
+norm_data = rbind(norm_data,ecc_man_norm)
+rm(vdc_man_norm,vdcc_man_norm,ec_man_norm,ecc_man_norm)
+
+
+vdc_ham_norm = dr_ham_raw_long %>%
+  filter(drug=="vdc") %>%
+  mutate(lumi_norm = lumi/vdc_ham_pos,
+         method="hamilton")
+vdcc_ham_norm = dr_ham_raw_long %>%
+  filter(drug=="vdcc") %>%
+  mutate(lumi_norm = lumi/vdcc_ham_pos,
+         method="hamilton")
+ec_ham_norm = dr_ham_raw_long %>%
+  filter(drug=="ec") %>%
+  mutate(lumi_norm = lumi/ec_ham_pos,
+         method="hamilton")
+ecc_ham_norm = dr_ham_raw_long %>%
+  filter(drug=="ecc") %>%
+  mutate(lumi_norm = lumi/ecc_ham_pos,
+         method="hamilton")
+
+#combine the separated dfs
+norm_data = rbind(norm_data,vdc_ham_norm)
+norm_data = rbind(norm_data,vdcc_ham_norm)
+norm_data = rbind(norm_data,ec_ham_norm)
+norm_data = rbind(norm_data,ecc_ham_norm)
+rm(vdc_ham_norm,vdcc_ham_norm,ec_ham_norm,ecc_ham_norm)
+rm(vdc_man_pos, ec_man_pos, vdcc_man_pos, ecc_man_pos,
+   vdc_ham_pos, ec_ham_pos, vdcc_ham_pos, ecc_ham_pos)
+
+norm_dr_data = norm_data %>%
+  mutate(drug=factor(drug),
+         method=factor(method),
+         conc=as.numeric(conc)) %>%
+  select(-lumi)
+
+summary(norm_data)
+length(unique(norm_data$rep)) #should be 5
+length(unique(norm_data$conc)) #should be 24
+
+rm(dr_ham_raw, dr_man_raw, 
+   dr_ham_raw_long, dr_man_raw_long,
+   norm_data, conc)
+```
+
+```{r}
+dr_man_vdc = norm_dr_data %>%
+  filter(method=="manual" & drug=="vdc") %>%
+  mutate(lumi_manual = lumi_norm)
+
+dr_ham_vdc = norm_dr_data %>%
+  filter(method=="hamilton" & drug=="vdc") %>%
+  mutate(lumi_hamilton = lumi_norm)
+
+unique(dr_man_vdc$conc==dr_ham_vdc$conc)
+
+dr_vdc = cbind(dr_man_vdc, dr_ham_vdc)
+dr_vdc = dr_vdc[,-c(4,5,7,8,9,10,11)] #rm dup columns
+```
+
+```{r}
+dr_man_ec = norm_dr_data %>%
+  filter(method=="manual" & drug=="ec") %>%
+  mutate(lumi_manual = lumi_norm)
+
+dr_ham_ec = norm_dr_data %>%
+  filter(method=="hamilton" & drug=="ec") %>%
+  mutate(lumi_hamilton = lumi_norm)
+
+unique(dr_man_ec$conc==dr_ham_ec$conc)
+
+dr_ec = cbind(dr_man_ec, dr_ham_ec)
+dr_ec = dr_ec[,-c(4,5,7,8,9,10,11)] #rm dup columns
+```
+
+see if the trend is the same as the rhodamine tests we've been running -- no lol
+```{r}
+ggplot(dr_vdc, aes(x=lumi_manual, y=lumi_hamilton)) +
+  geom_point() + 
+  geom_abline(slope=1) +
+  scale_y_continuous(trans="log2") +
+  scale_x_continuous(trans="log2")
+```
+
+```{r}
+ggplot(dr_ec, aes(x=lumi_manual, y=lumi_hamilton)) +
+  geom_point() + 
+  geom_abline(slope=1) +
+  scale_y_continuous(trans="log2") +
+  scale_x_continuous(trans="log2")
+```
+
+
+
+# calibrate concentrations
+
+adjust the concentrations based on the error observed in the rhodamine dilutions. essentially, replace the conc values with the rhodamine readouts for both the manual and hamilton runs, respectively.
+
+```{r}
+#add new columns containing the manual/hamilton rhodamine readouts, matched to the theoretical conc
+dr_vdc_cal = full_join(dr_vdc, merge_av, by="conc")
+dr_ec_cal = full_join(dr_ec, merge_av, by="conc")
+```
+
+## VDC
+
+plot original vs calibrated *manual* dose response curves
+```{r}
+#VDC
+m = ggplot(dr_vdc_cal, aes(x=conc, y=lumi_manual, col=rep)) +
+  geom_point(size=2) +
+  geom_line() +
+  scale_x_continuous(trans="log2", limits=c(0.000001, 1)) +
+  labs(title="Manual VDC Dose Response",
+       x="Theoretical VDC Concentration",
+       y="Normalized RFU") +
+  theme(legend.position="none")
+
+m_c = ggplot(dr_vdc_cal, aes(x=manual, y=lumi_manual, col=rep)) +
+  geom_point(size=2) +
+  geom_line() +
+  scale_x_continuous(trans="log2", limits=c(0.000001, 1)) +
+  labs(title="Manual VDC Dose Response - Calibrated",
+       x="Calibrated VDC Concentration",
+       y="Normalized RFU") +
+  theme(legend.position="none")
+
+m+m_c
+ggsave(here("Plots", "vdc_manual_calibrated_drc.png"),
+       width=18, height=9)
+```
+
+plot original vs calibrated *hamilton* dose response curves
+```{r}
+lowerlim=-1
+
+h=ggplot(dr_vdc_cal, aes(x=conc, y=lumi_hamilton, col=rep)) +
+  geom_point(size=2) +
+  # geom_line() +
+  scale_x_continuous(trans="log2", limits=c(lowerlim, 1)) +
+  labs(title="Hamilton VDC Dose Response",
+       x="Theoretical VDC Concentration",
+       y="Normalized RFU") +
+  theme(legend.position="none")
+
+h_c=ggplot(dr_vdc_cal, aes(x=hamilton, y=lumi_hamilton, col=rep)) +
+  geom_point(size=2) +
+  # geom_line() +
+  scale_x_continuous(trans="log2", limits=c(lowerlim, 1)) +
+  labs(title="Hamilton VDC Dose Response - Calibrated",
+       x="Calibrated VDC Concentration",
+       y="Normalized RFU")
+
+h+h_c
+```
+
+```{r}
+ggsave(here("Plots", "vdc_hamilton_calibrated_drc.png"),
+       width=18, height=9)
+```
+
+```{r}
+m_c + h_c
+```
+
+```{r}
+ggplot(dr_vdc_cal, aes(x=manual, y=lumi_manual, col=rep)) +
+  geom_point(size=2, col="black", alpha=0.7) + #manual calibrated
+  
+  geom_point(aes(x=hamilton, y=lumi_hamilton), #hamilton calibrated
+             col="blue", alpha=0.7, size=2) +
+  
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  labs(title="VDC Dose Response - Calibrated",
+       x="Calibrated VDC Concentration",
+       y="Normalized RFU")
+
+ggsave(here("Plots", "vdc_calibrated_drc.png"),
+       width=10, height=8)
+```
+
+
+
+## EC
+
+plot original vs calibrated *manual* dose response curves
+```{r}
+#VDC
+m = ggplot(dr_ec_cal, aes(x=conc, y=lumi_manual, col=rep)) +
+  geom_point(size=2) +
+  geom_line() +
+  scale_x_continuous(trans="log2", limits=c(0.000001, 1)) +
+  labs(title="Manual EC Dose Response",
+       x="Theoretical EC Concentration",
+       y="Normalized RFU") +
+  theme(legend.position="none")
+
+m_c = ggplot(dr_ec_cal, aes(x=manual, y=lumi_manual, col=rep)) +
+  geom_point(size=2) +
+  geom_line() +
+  scale_x_continuous(trans="log2", limits=c(0.000001, 1)) +
+  labs(title="Manual EC Dose Response - Calibrated",
+       x="Calibrated EC Concentration",
+       y="Normalized RFU") +
+  theme(legend.position="none")
+
+m+m_c
+ggsave(here("Plots", "ec_manual_calibrated_drc.png"),
+       width=18, height=9)
+```
+
+plot original vs calibrated *hamilton* dose response curves
+```{r}
+h=ggplot(dr_ec_cal, aes(x=conc, y=lumi_hamilton, col=rep)) +
+  geom_point(size=2) +
+  geom_line() +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  labs(title="Hamilton EC Dose Response",
+       x="Theoretical EC Concentration",
+       y="Normalized RFU") +
+  theme(legend.position="none")
+
+h_c=ggplot(dr_ec_cal, aes(x=hamilton, y=lumi_hamilton, col=rep)) +
+  geom_point(size=2) +
+  geom_line() +
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  labs(title="Hamilton EC Dose Response - Calibrated",
+       x="Calibrated EC Concentration",
+       y="Normalized RFU")
+
+h+h_c
+ggsave(here("Plots", "ec_hamilton_calibrated_drc.png"),
+       width=18, height=9)
+```
+
+```{r}
+m_c + h_c
+```
+
+```{r}
+ggplot(dr_ec_cal, aes(x=manual, y=lumi_manual, col=rep)) +
+  geom_point(size=2, col="black", alpha=0.7) + #manual calibrated
+  
+  geom_point(aes(x=hamilton, y=lumi_hamilton), #hamilton calibrated
+             col="blue", alpha=0.7, size=2) +
+  
+  scale_x_continuous(trans="log2", limits=c(0.00001, 1)) +
+  labs(title="EC Dose Response - Calibrated",
+       x="Calibrated EC Concentration",
+       y="Normalized RFU")
+
+ggsave(here("Plots", "ec_calibrated_drc.png"),
+       width=10, height=8)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+# piecewise lm
+
+```{r}
+#fit simple linear regression model
+fit <- lm(hamilton ~ manual, data=merge_av)
+
+#fit piecewise regression model to original model, estimating a breakpoint at x=9
+segmented.fit <- segmented(fit, seg.Z = ~manual, 
+                           psi=merge_av$hamilton[c(19)],
+                           npsi=3
+                           )
+
+#view summary of segmented model
+summary(segmented.fit)
+
+plot(merge_av$manual, merge_av$hamilton, pch=16, col='steelblue')
+plot(segmented.fit, add=T)#add segmented regression model
+```
+
+```{r}
+lm_seg = function(fit, i){
+  b=fit[["psi"]][2]
+  int=fit[["coefficients"]][["(Intercept)"]]
+  slope=fit[["coefficients"]][["manual"]]
+  slope2=fit[["coefficients"]][["U1.manual"]]
+  
+  if(i<=b){
+    y=int + (slope*i)
+  } else if (i > b){
+    y=int + (slope*b) + (slope+slope2)*(i-b)
+  }
+  return(y)
+}
+
+lm_seg(segmented.fit, 0.5)
+```
+
+```{r}
+merge_av$est = NA
+for(i in 1:nrow(merge_av)){
+  merge_av$est[i] = lm_seg(segmented.fit,
+                       merge_av$conc[i])
+}
+```
+
+try plotting/adjusting now
+
+```{r}
+test=dr_vdc
+
+#replaced_values = c(key)[match(og, sort(unique(og)))]
+test$conc_adj = merge_av$est[order(merge_av$conc, decreasing=FALSE)][ match(test$conc, sort(unique(test$conc))) ]
+
+```
+
+```{r}
+#originals
+ggplot(test, aes(x=conc, y=lumi_hamilton)) +
+  geom_point() +
+    scale_x_continuous(trans="log10", limits=c(0.0001,1)) +
+  scale_y_continuous(limits = c(0,1)) +
+  labs(title="original conc")
+#w dj conc
+ggplot(test, aes(x=conc_adj, y=lumi_hamilton)) +
+  geom_point() +
+  geom_point(aes(y=lumi_manual), col="blue") +
+  scale_x_continuous(trans="log10", limits=c(0.0001,1)) +
+  scale_y_continuous(limits = c(0,1)) +
+  labs(title="adjusted conc")
+
+p1+p2
+
+ggplot(merge_av, aes(x=manual, y=est)) +
+  geom_point() +
+  geom_abline(slope=1)
+ggplot(merge_av, aes(x=manual, y=hamilton)) +
+  geom_point() +
+  geom_abline(slope=1)
+```
+
+
+```{r}
+library(splines)
+spline_fit <- lm(hamilton ~ bs(manual, knots = merge_av$hamilton), 
+                   data=merge_av)
+summary(spline_fit)
+
+predict(spline_fit, as.data.frame(merge_av$conc %>% ))
+```
+
+

@@ -1,0 +1,96 @@
+$`5-R-Rivaroxaban`
+[1] "AMPD3"   "TRD-AS1"
+
+$`ABBV-744`
+[1] "DICER1"       "LOC100507053"
+
+$AdipoRon
+ [1] "MYO16"        "GORAB"        "ZCCHC9"       "SSH2"         "TMEM138"      "DIRAS3"       "INTU"        
+ [8] "ZNF232"       "CEP57L1"      "SYCP2"        "RAD54B"       "VEZTP1"       "LOC105371485" "SDAD1-AS1"   
+[15] "NRAV"         "ACACA"        "SVIL-AS1"    
+
+$Autophinib
+[1] "ENPEP"  "NEO1"   "PRSS27" "SCAPER" "SEMA3F"
+
+$Camptothecin
+ [1] "SLC7A8"       "NEFM"         "ACYP1"        "PARD6B"       "VSTM2L"       "SLC7A7"       "FRZB"        
+ [8] "ATP1A1"       "C4orf36"      "STAT6"        "TMEM116"      "LOC124903670"
+
+$Canrenone
+[1] "SETD5"
+
+$`CK-869`
+[1] "CDH3"         "LINC00896"    "LOC105374101" "MAPK13"       "SLC7A8"      
+
+$Enzastaurin
+[1] "GRTP1"    "RAPGEFL1" "ZNF876P" 
+
+$Erlotinib
+[1] "ACOT11"
+
+$Etoposide
+ [1] "GORAB"      "ZNF117"     "NAPEPLD"    "TMEM68"     "ADGRB1"     "SDR42E2"    "TRPV1"      "TNS2-AS1"   "TAGAP-AS1" 
+[10] "ZKSCAN2-DT" "LINC02809"  "PPIEL"     
+
+$`FX-11`
+[1] "LRRN3"
+
+$Galanthamine
+[1] "PCSK1"
+
+$Genipin
+[1] "ALG5"      "CDHR2"     "DPY19L2P1" "GLMN"      "MTERF1"    "PLCG1-AS1" "PRB4"      "TRMT2B"   
+
+$Ibrutinib
+[1] "TNFSF13B"  "PRMT8"     "TTC21B"    "SPRY4-AS1" "NFS1"      "GPR142"   
+
+$Irinotecan
+ [1] "SCTR"      "TNFRSF14"  "TMEM68"    "ORAI3"     "ZBTB38"    "JAG2"      "INKA1"     "IL1RAP"    "PHC2-AS1" 
+[10] "MKNK1-AS1"
+
+$Lapatinib
+ [1] "STAG3"     "TSPAN11"   "HYAL1"     "MPV17"     "PIGZ"      "PGPEP1"    "SIRT3"     "FAM151B"   "TRAPPC9"  
+[10] "MFSD4A"    "MTHFR"     "SNAI3"     "NBR2"      "SARNP"     "VEZTP1"    "LOC644169" "MYO15B"   
+
+$Loxapine
+ [1] "MATR3"        "PIAS2"        "PKD2L2"       "DMXL2"        "ARG1"         "SPART-AS1"    "CHD6"        
+ [8] "ZNF20"        "DET1"         "SLC25A26"     "ZNF827"       "MSI2"         "NFIA"         "NTNG1"       
+[15] "GLMN"         "DLEU1"        "WWOX"         "PRB3"         "ZNF43"        "PCDHA4"       "RPL17P25"    
+[22] "ZNF433-AS1"   "VEZTP1"       "RPSAP21"      "METTL21AP1"   "PCDHA11"      "PCDHA10"      "LOC100422204"
+[29] "HSPA2-AS1"    "KC6"          "ACACA"        "LOC112268165" "ZNF876P"      "GUSBP1"       "ANKRD20A11P" 
+
+$`ML-210`
+[1] "CXXC5-AS1" "HOXD3"     "PLEKHA8"  
+
+$Olaparib
+[1] "ATG16L2"   "ATG9B"     "LINC00896" "SLC7A8"    "TSSK3"     "ZNF839"   
+
+$Paxilline
+ [1] "WIZ"     "TGFBR3"  "ZNF835"  "TMEM254" "PCDH8"   "SCN2A"   "ATP10D"  "SPTBN4"  "TMEM215" "NFS1"   
+
+$Pazopanib
+[1] "TCERG1"       "DDX39A"       "CENPK"        "ATAD5"        "ZFP69"        "RAD54B"       "SIPA1L1"     
+[8] "LOC100420423" "HSPA8P3"     
+
+$`PFI-4`
+[1] "EXOSC2"    "KCNMA1"    "ZNF483"    "LINC01547" "NCKIPSD"   "NFS1"      "RN7SL125P" "CASTOR3P" 
+
+$Ruxolitinib
+[1] "LOC100996660"
+
+$Selumetinib
+ [1] "STK17B"       "TMED2"        "FKBP1A"       "CDIP1"        "CCM2L"        "HPCAL1"       "AFF3"        
+ [8] "CLVS2"        "FZD5"         "PCBD1"        "BNIP3"        "SP140L"       "LOC105374338"
+
+$`SN-38`
+ [1] "RTN4R"    "LMO3"     "SCTR"     "SLC7A8"   "VSTM2L"   "TMEM68"   "ATG9B"    "ZNF124"   "TMEM116"  "NEMP2-DT"
+
+$Trametinib
+ [1] "ALDH1A1" "ANGPTL4" "BGN"     "COL4A5"  "GHR"     "MT1E"    "OSBPL10" "PLAC9"   "SHROOM2" "STK17B" 
+
+$`Vincristine (sulfate)`
+[1] "NDUFAF2"
+
+$Vorinostat
+[1] "DIRAS3"
+

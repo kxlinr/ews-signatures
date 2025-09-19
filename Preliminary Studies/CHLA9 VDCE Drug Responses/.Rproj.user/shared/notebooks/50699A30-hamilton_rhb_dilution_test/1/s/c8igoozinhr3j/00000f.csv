@@ -1,0 +1,4 @@
+"0","manual_tip = read_xlsx(here(""Data"", ""Hamilton Rhodamine Test"", ""fluor"",
+                            ""RhodamineB_384w_manual_1row_allnewtips.xlsx""))[50,-1]
+"
+"2","New names:"

@@ -1,0 +1,1 @@
+{"frames":[{"func":"reformat_data(ham_3ml_2)","file":"","line_number":0,"end_line_number":0,"character_number":0,"end_character_number":0},{"func":"mean(as.numeric(data[16, ]))","file":"","line_number":2,"end_line_number":2,"character_number":3,"end_character_number":39}],"message":"Error in mean(as.numeric(data[16, ])) : object 'ham_3ml_2' not found\n"}

@@ -1,0 +1,23 @@
+"0","bo5_merge_l_all = pivot_longer(bo5_merge_av,
+                           cols=c(rfu_mix10_av, 
+                                  rfu_man_av,
+                                  rfu_ham_og_av,
+                                  rfu_norm_bo_av,
+                                  rfu_tip_av))
+"
+"1","[1m[33mError[39m in [38;5;251m`chr_as_locations()`[39m:[22m
+[33m![39m Can't subset columns that don't exist.
+[31mx[39m Column `rfu_tip_av` doesn't exist.
+Backtrace:
+[90m  1. [39m[1mtidyr[22m::pivot_longer(...)
+[90m  2. [39mtidyr:::pivot_longer.data.frame(...)
+[90m  3. [39mtidyr::build_longer_spec(...)
+[90m  4. [39m[1mtidyselect[22m::eval_select(enquo(cols), data[unique(names(data))])
+[90m  5. [39mtidyselect:::eval_select_impl(...)
+     ...
+[90m 17. [39mtidyselect:::reduce_sels(node, data_mask, context_mask, init = init)
+[90m 18. [39mtidyselect:::walk_data_tree(new, data_mask, context_mask)
+[90m 19. [39mtidyselect:::as_indices_sel_impl(...)
+[90m 20. [39mtidyselect:::as_indices_impl(x, vars, call = call, strict = strict)
+[90m 21. [39mtidyselect:::chr_as_locations(x, vars, call = call)
+"

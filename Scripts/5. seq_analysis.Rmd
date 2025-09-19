@@ -1,0 +1,1239 @@
+---
+title: "Sequencing Analysis"
+author: "Kristi Lin-Rahardja"
+date: "2024-11-14"
+output: html_document
+---
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen=999)
+```
+
+Load packages needed for the analysis
+
+```{r}
+library(here)
+library(qsmooth) #normalization
+library(EBSeq) #dif expression
+library(fgsea) #gsea
+library(clusterProfiler) #go
+library(AnnotationDbi) #go
+library(tidyverse)
+
+conflicted::conflict_prefer("select", "dplyr")
+conflicted::conflict_prefer("mutate", "dplyr")
+conflicted::conflict_prefer("filter", "dplyr")
+```
+
+
+
+# Load & Prep Raw Count Data (can load results in next sctn)
+
+Load data
+
+```{r}
+ct_files = list.files(here("Data", "Sequencing", "counts"))
+if("all_raw_counts.rds" %in% ct_files){ #if this data has been prepped before, dont include that file
+  ct_files = ct_files[-1]
+}
+if("norm_counts.rds" %in% ct_files){ #if this data has been prepped before, dont include that file
+  ct_files = ct_files[-which(ct_files=="norm_counts.rds")]
+}
+ct_list = lapply(ct_files, 
+                 function(x) read.delim(here("Data", "Sequencing", "counts", x), 
+                                        header = FALSE, stringsAsFactors = FALSE, 
+                                        quote = "", sep = "\t"))
+names(ct_list) = gsub("\\_.*", "", ct_files) #cut off everything after the first underscore
+rm(ct_files)
+```
+
+Clean up extra columns/rows and column names
+
+```{r}
+for(i in 1:length(ct_list)){
+  colnames(ct_list[[i]]) = ct_list[[i]][2,] #set the column names to be the samples
+  ct_list[[i]] = ct_list[[i]][-c(1,2),-c(2:6)] #remove extra rows/cols we dont need
+  
+  new_colnames = colnames(ct_list[[i]]) #clean up sample names- remove the subdir names and file extension
+  new_colnames[c(2:length(new_colnames))] = substr(new_colnames[c(2:length(new_colnames))],
+                                                   12, 
+                                                   regexpr(".fastq", new_colnames[c(2:length(new_colnames))])-1)
+  colnames(ct_list[[i]]) = new_colnames
+}
+rm(new_colnames, i)
+```
+
+Combine all the count matrices into one data frame
+
+```{r}
+cts_wide = Reduce(function(...) merge(..., by="Geneid", all=TRUE), ct_list)
+# colnames(cts_wide) #check which samples are present
+```
+
+Pivot to long form + adjust columns (this can take a while)
+
+```{r}
+cts = pivot_longer(cts_wide,
+                   cols=-Geneid, #dont pivot this column
+                   names_to = "sample_id", #what the colnames go into
+                   values_to = "raw_count") %>% #what the counts go into
+  
+  separate(sample_id, c("er_rep", "read_rep"), "_") %>% #separate evol rep from the read replicate
+  mutate(raw_count = as.numeric(raw_count)) #make the counts numeric
+rm(ct_list, cts_wide)
+
+summary(cts) #check that columns are what we want
+```
+
+Average the read replicates (this can take a while as well)
+
+```{r}
+cts = cts %>%
+  group_by(Geneid, er_rep) %>% #group classes that we want to maintain; exclude the read rep
+  summarise_at(vars(raw_count), list(raw_count_avg = mean))
+```
+
+Convert ensembl gene IDs to gene names (reorganizing after takes a bit)
+
+```{r}
+BiocManager::install("org.Hs.eg.db") #install human database
+library("org.Hs.eg.db")
+
+cts$gene_symbol = mapIds(org.Hs.eg.db, #db to reference
+                             keys=cts$Geneid, #column of ensemble ids to convert
+                             keytype="ENSEMBL", #current type of gene id
+                             column="SYMBOL") #what to change it to
+
+cts = cts %>% #clean up columns again
+  mutate(er_rep = case_when(er_rep=="wt" ~ "wt.0", #convert wt to include a dummy er#
+                            TRUE~er_rep)) %>% #leave everything else alone
+  separate(col=er_rep, into=c("cycle", "er"), remove=FALSE) %>% #separate cycle number from the evol rep #
+  
+  mutate(cycle = factor(cycle, ordered=TRUE, #set these 2 cols as ordered factors
+                        levels=c("wt", "vdc1", "ec1", "vdc2", "ec2", "vdc3",
+                                 "ec3", "vdc4", "ec4", "vdc5", "ec5")),
+         er = factor(er, ordered=TRUE,
+                     levels=seq(from=0, to=10)),
+         sample_id = er_rep) %>%
+  ungroup() %>%
+  select(gene_symbol, sample_id, cycle, er, raw_count_avg)
+
+#check
+length(unique(cts$gene_symbol)) #36234 unique genes
+length(unique(cts$cycle)) #11 - 10 cycles + WT
+length(unique(cts$er)) #11 - 10 reps + WT
+length(unique(cts$sample_id)) #73
+```
+
+Save the cleaned raw counts
+
+```{r}
+saveRDS(cts,
+        here("Data", "Sequencing", "counts", 
+             "all_raw_counts.rds"))
+```
+
+
+
+# Filter & Normalize Counts (can load results in next sctn)
+
+```{r}
+cts = readRDS(here("Data", "Sequencing", "counts", 
+             "all_raw_counts.rds"))
+```
+
+Quantile normalization with the `qsmooth` method. Input is as follows (copied from the vignette):
+
+The qsmooth() function needs two objects: 
+(1) a data frame or matrix with observations (e.g. probes or genes) on the rows and samples as the columns and 
+(2) a group level factor called group_factor. This order of this factor variable must match the order of the columns in the eset object because it contains information about which group each sample is from.
+ 
+```{r}
+#format as needed for the function
+cts_wide = pivot_wider(cts,
+                       id_cols=gene_symbol, #set the rows
+                       names_from=sample_id,  #set the columns
+                       values_from=raw_count_avg, #these vals will populate the actual matrix
+                       values_fn = mean) #for duplicate entries, average them
+
+cts_wide=as.data.frame(na.omit(cts_wide)) #one gene name is an na for some reason, rm it
+rownames(cts_wide) = cts_wide$gene_symbol
+cts_wide = cts_wide %>% select(-gene_symbol)
+
+#make a vector of factors containing groups in the same order as the colnames (by evol rep#)
+colnames(cts_wide) 
+groups = c("ctrl", "ctrl", "ctrl", "exp","exp","exp","exp","exp",
+           "exp","exp", "ctrl","ctrl", "exp", "ctrl", "exp", "exp", 
+           "exp", "exp", "exp", "ctrl", "ctrl","ctrl","exp","exp",
+           "exp", "exp","exp","exp", "ctrl","ctrl","ctrl", "exp",
+           "exp","exp","ctrl","exp","ctrl", "exp","exp","exp",
+           "exp", "exp", "ctrl","ctrl","exp","exp","exp","exp",
+           "exp","exp","exp","ctrl","exp","exp","exp","exp",
+           "exp","exp","ctrl", "ctrl","exp","exp","exp","exp",
+           "exp","ctrl","exp","ctrl","exp","exp","ctrl","ctrl","ctrl")
+length(groups)==length(colnames(cts_wide))
+```
+
+Perform the qsmooth quantile normalization
+
+```{r}
+cts_qs = qsmooth(object=cts_wide, group_factor=groups)
+
+#extract the normalized data
+cts_norm = qsmoothData(cts_qs)
+```
+
+Compare the raw vs normalized data
+
+```{r}
+#boxplots
+quantro::matboxplot(log2(qsmoothData(cts_qs)+1), 
+           groupFactor = groups, xaxt="n",
+           main = "qsmooth normalized data", 
+           ylab = "Expression (log2 scale)")
+axis(1, at=seq_len(length(groups)), labels=FALSE)
+text(seq_len(length(groups)), par("usr")[3] -2, 
+     labels = groups, srt = 90, pos = 1, xpd = TRUE)
+
+quantro::matboxplot(log2(cts_wide+1), groupFactor = factor(groups),
+           main = "Raw data", xaxt="n", 
+           ylab = "Expression (log2 scale)")
+axis(1, at=seq_len(length(as.character(groups))),
+     labels=FALSE)
+text(seq_len(length(groups)), par("usr")[3] -2, 
+     labels = groups, srt = 90, pos = 1, xpd = TRUE)
+
+#density
+quantro::matdensity(log2(qsmoothData(cts_qs)+1), groupFactor = groups,
+           main = "qsmooth normalized data",
+           xlab = "Expression (log2 scale)", ylab = "density")
+legend('topright', levels(factor(groups)), col = 1:2, lty = 1)
+
+quantro::matdensity(log2(as.matrix(cts_wide)+1), groupFactor = groups, 
+           main = "Raw data", ylab= "density",
+           xlab = "Expression (log2 scale)")
+legend('topright', levels(factor(groups)), 
+       col = 1:2, lty = 1)
+```
+
+Reformat the normalized data
+ 
+```{r}
+cts_norm = as.data.frame(cts_norm)
+cts_norm$gene_symbol = rownames(cts_norm)
+cts2 = pivot_longer(cts_norm,
+                   cols=-gene_symbol, #dont pivot this column
+                   names_to = "sample_id", #what the colnames go into
+                   values_to = "count") %>% #what the counts go into
+  separate(sample_id, c("cycle", "evol_rep"), remove=FALSE) %>% #separate evol rep from the read replicate
+  mutate(cycle = factor(cycle, ordered=TRUE, #set these 2 cols as ordered factors
+                        levels=c("wt", "vdc1", "ec1", "vdc2", "ec2", "vdc3",
+                                 "ec3", "vdc4", "ec4", "vdc5", "ec5")),
+         evol_rep = factor(evol_rep, ordered=TRUE,
+                           levels=seq(from=0, to=10)))
+
+summary(cts2)
+```
+ 
+```{r}
+saveRDS(cts2, here("Data", "Sequencing", "counts", "norm_counts.rds"))
+
+rm(cts, cts_qs, cts_norm, groups)
+```
+ 
+ 
+
+# Differential Expression Analysis
+
+Define the threshold for what fraction of sens/res to compare
+
+```{r}
+threshold = 1/5 #currently can choose bw 1/3, 1/5 and 1/10
+```
+
+Load the counts and sample list
+
+```{r}
+#raw ct matrix
+cts = as.matrix(na.omit(readRDS(here("Data", "Sequencing", "counts", "all_raw_counts.rds")) %>% 
+  pivot_wider(id_cols=gene_symbol,
+              names_from=sample_id,
+              values_from=raw_count_avg,
+              values_fn = mean)))
+rownames(cts) = cts[,"gene_symbol"]
+cts = cts[,-1]
+class(cts) = "numeric"
+```
+
+```{r}
+#quantile normalized ct matrix
+cts2 = readRDS(here("Data", "Sequencing", "counts", "norm_counts.rds"))
+```
+
+```{r}
+#sample lists of top and bot response
+samples = readRDS(here("Data", "Collateral Screens",
+                       paste0("all_drugs_seq_list_", round(threshold, 3), ".rds"))) %>%
+  mutate(id = case_when(substr(id, start=1, stop=2)=="WT" ~ "WT_0",
+                        TRUE~id)) #make the WT tag match the ct matrix
+
+drugs = as.character(unique(samples$drug))
+
+#omit the samples we didn't sequence
+sequenced_samples = gsub("\\.", "_", 
+                         toupper(unique(cts2$sample_id)))
+samples = samples %>%
+  filter(id %in% sequenced_samples)
+```
+
+## Helper functions
+
+Differentiate between DE genes that are upregulated or downregulated in sens/res samples
+
+```{r}
+updown = function(expr, de_genes, samp_list){ #norm count data; vector of dif expr genes; subsetted sample reference
+
+  sens_cl = samp_list %>%
+    filter(level=="bot")
+  res_cl = samp_list %>%
+    filter(level=="top")
+  
+  if(length(de_genes) == 1){
+    expr_s = t(as.data.frame(expr[c(de_genes),c(sens_cl$id)]))
+    expr_r = t(as.data.frame(expr[c(de_genes),c(res_cl$id)]))
+    rownames(expr_s) = de_genes
+    rownames(expr_r) = de_genes
+  } else {
+    expr_s = expr[c(de_genes),c(sens_cl$id)]
+    expr_r = expr[c(de_genes),c(res_cl$id)]
+  }
+
+  
+  if(unique(rownames(expr_r) == rownames(expr_s)) != TRUE){
+    print("Rownames do not match b/w R and S exprs matrices.")
+    print(paste("Check data for", drug_name))
+  
+    de_updown = list(up = NA,
+                   down = NA,
+                   other = NA)
+  } else {
+  
+  up_genes = vector()
+  down_genes = vector()
+  other = vector()
+  
+  for(i in 1:length(de_genes)){
+    if(rowMeans(expr_s)[i] > rowMeans(expr_r)[i]){
+      up_genes[i] = de_genes[i]
+    } else if (rowMeans(expr_s)[i] < rowMeans(expr_r)[i]){
+      down_genes[i] = de_genes[i]
+    } else {
+      other[i] = de_genes[i]
+    }
+  }
+  
+  up_genes = na.omit(up_genes)
+  down_genes = na.omit(down_genes)
+  
+  de_updown = list(up = up_genes,
+                   down = down_genes,
+                   other = other)
+  }
+  
+  return(de_updown)
+}
+```
+
+
+EBseq normalizes the data for us, so we need to input the raw data. Inputs for the function are as follows:
+
+`data`: matrix of *G* x *S*. These values should exhibit raw counts, without normalization across samples
+`condition`: a Factor vector of length *S* that indicates to which condition each sample belongs
+`sizeFactors`: library size factor ls for each sample s. can use `Sizes=MedianNorm(GeneMat)` or `sizes=QuantileNorm(GeneMat,.75)`
+`maxround`: number of iterations. used 15, as done in the pilot data
+
+```{r}
+de_ebseq = function(raw_data, drug_name){
+  
+  print(paste("Running EBSeq for", drug_name))
+  
+  #subset the data for this drug
+  samp_list = samples %>%
+    filter(drug == drug_name) %>%
+    mutate(id = gsub("_", "\\.", tolower(id))) 
+  
+  cts_subset = cts[,c(samp_list$id)]
+  
+  #sanity check
+  if(length(samp_list$level) != ncol(cts_subset)){
+    print(paste("Sample list length does not match # cols of the count matrix for", drug_name))
+  }
+  
+  #run the DE analysis
+  eb = EBTest(Data=cts_subset, 
+            Conditions=samp_list$level,
+            sizeFactors=QuantileNorm(cts_subset, 0.75), 
+            maxround = 15)
+  eb_res = GetDEResults(eb)
+  
+  if(length(eb_res$DEfound) != 0){
+    eb_genes = updown(expr=eb$DataNorm,
+                    de_genes=eb_res$DEfound,
+                    samp_list = samp_list)
+  } else {
+    print(paste("No DE genes found for", drug_name))
+    eb_genes = list(up = NA,
+                   down = NA,
+                   other = NA)
+  }
+  
+  
+  
+  return(eb_genes)
+}
+```
+
+```{r}
+#same function, but for comparing time points to WT
+de_ebseq_tp = function(raw_data, tp){
+  
+  print(paste("Running EBSeq for", tp))
+  
+  #subset the data for this drug
+  cts_subset = cts[,c("wt.0", tp)]
+  
+  #run the DE analysis
+  eb = EBTest(Data=cts_subset, 
+            Conditions=colnames(cts_subset),
+            sizeFactors=QuantileNorm(cts_subset, 0.75), 
+            maxround = 15)
+  eb_res = GetDEResults(eb)
+  
+  if(length(eb_res$DEfound) != 0){
+    de_genes = eb_res$DEfound
+    up_genes = vector()
+    down_genes = vector()
+    other = vector()
+  
+    for(i in 1:length(de_genes)){
+      if(cts_subset[de_genes[i],1] < cts_subset[de_genes[i],2]){ #WT < TP
+        up_genes[i] = de_genes[i] #this gene is up in TP
+      } else if (cts_subset[de_genes[i],1] > cts_subset[de_genes[i],2]){ #WT > TP
+        down_genes[i] = de_genes[i] #this gene is down in TP
+      } else {
+        other[i] = de_genes[i]
+      }
+    }
+  
+    up_genes = na.omit(up_genes)
+    down_genes = na.omit(down_genes)
+    
+    eb_genes = list(up = up_genes,
+                     down = down_genes,
+                     other = other)
+  } else {
+    print(paste("No DE genes found for", tp))
+    eb_genes = list(up = NA,
+                   down = NA,
+                   other = NA)
+  }
+  
+  
+  
+  return(eb_genes)
+}
+```
+
+
+## Run DE
+
+Run the functions defined above and store results for each drug/sig in a list
+
+```{r}
+de_per_drug = list()
+for(d in 1:length(drugs)){
+  
+  print(paste("##############", drugs[d], "##############"))
+  
+  de_per_drug[[d]] = de_ebseq(raw_data=cts,
+                              drug_name = drugs[d])
+  
+  names(de_per_drug)[d] = drugs[d]
+}
+```
+
+```{r}
+saveRDS(de_per_drug, here("Data", "Sequencing", 
+                          paste0("de_ebseq_", round(threshold, 1),".rds")))
+```
+
+Run DE for WT vs EC5 samples
+
+```{r}
+de_wt_ec5 = list(ec5.2 = de_ebseq_tp(cts, "ec5.2"),
+                 ec5.5 = de_ebseq_tp(cts, "ec5.5"),
+                 ec5.6 = de_ebseq_tp(cts, "ec5.6"),
+                 ec5.8 = de_ebseq_tp(cts, "ec5.8"),
+                 ec5.10 = de_ebseq_tp(cts, "ec5.10")
+                 )
+```
+
+```{r}
+saveRDS(de_wt_ec5, here("Data", "Sequencing", "de_ebseq_wt-v-ec5.rds"))
+```
+
+
+
+
+# Compare to pilot sigs
+
+Load CHLA9 DE data
+
+```{r}
+de_per_drug = readRDS(here("Data", "Sequencing", 
+                          paste0("de_ebseq_0.2.rds")))
+```
+
+
+Load pilot data and reformat
+
+```{r}
+pilot_sigs = readxl::read_xlsx(here("Data", "Sequencing", "pilot_de_results.xlsx"),
+                               skip=1)
+
+#keep only the ones up in sensitivity, i.e. even columns
+colnames(pilot_sigs)
+pilot_sigs = pilot_sigs[,c(2,4,6,8,10,12,14, 
+                           16,18,20,22,24)]
+colnames(pilot_sigs)
+
+colnames(pilot_sigs) = gsub(" ", "", #remove extra space
+                            substr(colnames(pilot_sigs), #keep only the drug names
+                                   0, 
+                                   regexpr(" up", colnames(pilot_sigs))))
+
+#pivot to long
+pilot_sigs = na.omit(pivot_longer(pilot_sigs,
+                           cols=c(1:12),
+                           names_to="drug",
+                           values_to="genes"))
+#add cell line label
+pilot_sigs = pilot_sigs %>%
+  mutate(cell_line = "A673") %>%
+  filter(drug != "NaThio")
+```
+
+Reformat CHLA9 sig data to compare to A673
+
+```{r}
+unique(pilot_sigs$drug)
+
+chla9_sigs = rbind(data.frame(drug=rep("ActD", length(1)),
+                              genes=NA),
+                   data.frame(drug=rep("Cyclo", length(de_per_drug[["Cyclophosphamide"]]$up)),
+                              genes=de_per_drug[["Cyclophosphamide"]]$up),
+                   data.frame(drug=rep("Doxo", length(de_per_drug[["Doxorubicin"]]$up)),
+                              genes=de_per_drug[["Doxorubicin"]]$up),
+                   data.frame(drug=rep("Etp", length(de_per_drug[["Etopside"]]$up)),
+                              genes=de_per_drug[["Etopside"]]$up),
+                   data.frame(drug=rep("Ola", length(de_per_drug[["Olaparib"]]$up)),
+                              genes=de_per_drug[["Olaparib"]]$up),
+                   data.frame(drug=rep("SAHA", length(de_per_drug[["Vorinostat"]]$up)),
+                              genes=de_per_drug[["Vorinostat"]]$up),
+                   data.frame(drug=rep("SN38", length(de_per_drug[["SN-38"]]$up)),
+                              genes=de_per_drug[["SN-38"]]$up),
+                   data.frame(drug=rep("SP", length(de_per_drug[["SP2509"]]$up)),
+                              genes=de_per_drug[["SP2509"]]$up),
+                   data.frame(drug=rep("TMZ", length(de_per_drug[["Temozolomide"]]$up)),
+                              genes=de_per_drug[["Temozolomide"]]$up),
+                   data.frame(drug=rep("Vin", length(de_per_drug[["Vincristine"]]$up)),
+                              genes=de_per_drug[["Vincristine"]]$up))
+chla9_sigs = chla9_sigs %>%
+  mutate(cell_line = "CHLA9")
+```
+
+```{r}
+comp_sigs = full_join(pilot_sigs, chla9_sigs)
+
+pilot_drugs = unique(comp_sigs$drug)
+
+for(i in 1:length(pilot_drugs)){
+  print(paste(
+    "###", pilot_drugs[i], "###"
+  ))
+  print(paste(
+    "A673 Length:", nrow(comp_sigs %>%
+                           filter(drug==pilot_drugs[i] & cell_line=="A673") %>%
+                           select(genes))
+  ))
+  print(paste(
+    "CHLA9 Length:", nrow(comp_sigs %>%
+                           filter(drug==pilot_drugs[i] & cell_line=="CHLA9") %>%
+                           select(genes))
+  ))
+  print(paste(
+    "# Overlap", nrow(inner_join(comp_sigs %>%
+                                   filter(drug==pilot_drugs[i] & cell_line=="A673") %>%
+                                   select(genes),
+                                 comp_sigs %>%
+                                   filter(drug==pilot_drugs[i] & cell_line=="CHLA9") %>%
+                                   select(genes)))
+  ))
+  
+}
+```
+
+
+# GSEA b/w WT and End Points
+
+Load the raw count data
+
+```{r}
+#raw ct matrix
+cts = as.matrix(na.omit(readRDS(here("Data", "Sequencing", "counts", "all_raw_counts.rds")) %>% 
+  pivot_wider(id_cols=gene_symbol,
+              names_from=sample_id,
+              values_from=raw_count_avg,
+              values_fn = mean)))
+rownames(cts) = cts[,"gene_symbol"]
+cts = cts[,-1]
+class(cts) = "numeric"
+```
+
+Subset the columns we need for this particular analysis
+
+```{r}
+sort(unique(colnames(cts)))
+cts_subset = cts[,c("wt.0", "ec5.2", "ec5.5", "ec5.6", "ec5.8", "ec5.10")]
+```
+
+
+Prepare gene sets
+
+```{r}
+#GSEA prep, taken from https://biostatsquid.com/fgsea-tutorial-gsea/
+gsea_path_prep = function(path){
+  matrix_to_list <- function(pws){
+    pws.l <- list()
+    for (pw in colnames(pws)) {
+      pws.l[[pw]] <- rownames(pws)[as.logical(pws[, pw])]
+    }
+    return(pws.l)
+  }
+  # Get all the genes in your dataset and assign them to my_genes 
+  my_genes = rownames(cts_subset)
+  
+  # Then read in the .gmt file
+  gmt <- gmtPathways(path)
+  hidden <- unique(unlist(gmt))
+    
+  # Convert gmt file to a matrix with the genes as rows and for each go annotation (columns) the values are 0 or 1
+  mat <- matrix(NA, dimnames = list(hidden, names(gmt)),
+         nrow = length(hidden), ncol = length(gmt))
+  for (i in 1:dim(mat)[2]){
+         mat[,i] <- as.numeric(hidden %in% gmt[[i]])
+  }
+  #Subset to the genes that are present in our data to avoid bias
+  hidden1 <- base::intersect(my_genes, hidden)
+  mat <- mat[hidden1, colnames(mat)[which(colSums(mat[hidden1,])>5)]] # filter for gene sets with more than 5 genes annotated
+  # And get the list again using the function we previously defined
+  final <- matrix_to_list(mat)
+  
+  return(final)
+}
+```
+
+```{r}
+#oncogenic gene sets
+cancer_paths = gsea_path_prep(here("Data", "Sequencing", "c6.all.v2024.1.Hs.symbols.gmt"))
+#hallmark gene sets
+hallmk_paths = gsea_path_prep(here("Data", "Sequencing", "h.all.v2024.1.Hs.symbols.gmt"))
+#computational gene sets, containing curated cancer cell atlas genes sets, cancer gene neighbothoods, and cancer modules
+comp_cancer_paths = gsea_path_prep(here("Data", "Sequencing", "c4.all.v2024.1.Hs.symbols.gmt"))
+#all transcription factor targets
+tft_paths = gsea_path_prep(here("Data", "Sequencing", "c3.tft.v2024.1.Hs.symbols.gmt"))
+#GTRD transcription factor targets
+gtrd_paths = gsea_path_prep(here("Data", "Sequencing", "c3.tft.gtrd.v2024.1.Hs.symbols.gmt"))
+```
+
+
+
+Helper function to run the analysis for WT vs EC5 samples (that we have the sequencing data for)
+
+```{r}
+#options are "wt.0", "ec5.2", "ec5.5", "ec5.6", "ec5.8", "ec5.10"
+ews_de = function(comp_list){
+  
+  cts_subset2 = cts_subset[,c(comp_list)]
+  cond = c("wt", "end", "end", "end", "end", "end")
+  cond = cond[c(1:length(comp_list))]
+  
+  #DE
+  eb = EBTest(Data=cts_subset2, 
+              Conditions=cond,
+              sizeFactors=QuantileNorm(cts_subset2, 0.75), 
+              maxround = 15)
+  eb_res = GetDEResults(eb)
+  
+  #look at results
+  nrow(eb_res$PPMat)
+  length(eb_res$DEfound) #DE genes are those that have PPDE >= 95%
+  
+  #prepare input for gsea
+  de_mat = as.data.frame(eb_res$PPMat[c(eb_res$DEfound),]) #extract PPDEs for de genes
+  de_mat$gene = rownames(de_mat)
+  de_mat = de_mat[order(de_mat$PPDE, decreasing=TRUE),]
+
+  de_genes = setNames(as.vector(de_mat$PPDE), de_mat$gene)
+  
+  #differentiate up vs down
+    up_wt = vector()
+    up_res = vector()
+    other = vector()
+  for(i in 1:length(de_genes)){
+    #isolate the expression values per group
+    wt_val = cts_subset2[names(de_genes[i]), 1]
+    res_val = cts_subset2[names(de_genes[i]), c(2:length(comp_list))]
+    if(length(comp_list) > 2){
+      res_val = mean(res_val)
+    }
+    #compare values
+
+    if(wt_val > res_val){
+      up_wt[i] = de_genes[i]
+      names(up_wt)[i] = names(de_genes[i])
+    } else if (wt_val < res_val){
+      up_res[i] = de_genes[i]
+      names(up_res)[i] = names(de_genes[i])
+    } else {
+      other[i] = de_genes[i]
+      names(other)[i] = names(de_genes[i])
+    }
+  }
+  de_split = list(up_wt = na.omit(up_wt),
+                  up_res = na.omit(up_res),
+                  other = na.omit(other),
+                  all = de_genes)
+  
+  
+  return(de_split)
+}
+```
+
+
+Run GSEA
+
+```{r}
+#function to run GSEA on the gene sets we downloaded
+ews_gsea = function(gene_list){
+  #add a tiny amt of random jitter to the ranks to prevent identical rankings + an error msg
+  set.seed(323)  # For reproducibility
+  gene_list = gene_list + runif(length(gene_list),
+                                 min = -1e-8, max = 1e-8) 
+
+  #run gsea - hallmark paths
+  gsea_h = fgsea(pathways = hallmk_paths, #list of gene sets to check for enrichment
+                   stats = gene_list, #our de genes
+                   scoreType = 'pos', #what kind of rankings we have, pos only, neg only, or both
+                   minSize = 10, maxSize = 500, nproc = 1) # for parallelisation
+  gsea_h = gsea_h[order(gsea_h$pval, decreasing=FALSE),] #reorder the enriched paths by p-val
+  gsea_h$set_class = "hallmark" #label the gene set category
+  
+  #run gsea - cancer paths (C6)
+  gsea_c = fgsea(pathways = cancer_paths, 
+                   stats = gene_list,
+                   scoreType = 'pos', 
+                   minSize = 10, maxSize = 500, nproc = 1)
+  gsea_c = gsea_c[order(gsea_c$pval, decreasing=FALSE),]
+  gsea_c$set_class = "cancer"
+  
+  #run gsea - computational cancer paths (c4)
+  gsea_c2 = fgsea(pathways = comp_cancer_paths, 
+                   stats = gene_list,
+                   scoreType = 'pos', 
+                   minSize = 10, maxSize = 500, nproc = 1)
+  gsea_c2 = gsea_c2[order(gsea_c2$pval, decreasing=FALSE),]
+  gsea_c2$set_class = "comp_cancer"
+  
+  #run gsea - transcription factor targets (c3)
+  gsea_t <- fgsea(pathways = tft_paths,
+                   stats = gene_list,
+                   scoreType = 'pos',
+                   minSize = 10, maxSize = 500, nproc = 1)
+  gsea_t = gsea_t[order(gsea_t$pval, decreasing=FALSE),]
+  gsea_t$set_class = "tf_targets"
+  
+  #run gsea - Gene Transcription Regulation Database (c3)
+  gsea_g <- fgsea(pathways = gtrd_paths, 
+                   stats = gene_list,
+                   scoreType = 'pos',
+                   minSize = 10, maxSize = 500, nproc = 1)
+  gsea_g = gsea_g[order(gsea_g$pval, decreasing=FALSE),]
+  gsea_g$set_class = "gtrd_targets"
+  
+  #combine all results
+  gsea_res = rbind(gsea_h, gsea_c)
+  gsea_res = rbind(gsea_res, gsea_c2)
+  gsea_res = rbind(gsea_res, gsea_t)
+  gsea_res = rbind(gsea_res, gsea_g)
+  
+  return(gsea_res)
+}
+```
+
+```{r}
+#run on de genes that are up in WT 
+gsea_results = list(
+  gsea_wt_all = ews_gsea(ews_de(c("wt.0", "ec5.2", "ec5.5", "ec5.6", "ec5.8", "ec5.10"))$up_wt),
+  
+  gsea_r2 = ews_gsea(ews_de(c("wt.0", "ec5.2"))$up_wt),
+  gsea_r5 = ews_gsea(ews_de(c("wt.0", "ec5.5"))$up_wt),
+  gsea_r6 = ews_gsea(ews_de(c("wt.0", "ec5.6"))$up_wt),
+  
+  gsea_r8 = ews_gsea(ews_de(c("wt.0", "ec5.8"))$up_wt),
+  gsea_r10 = ews_gsea(ews_de(c("wt.0", "ec5.10"))$up_wt),
+  
+  gsea_exp = ews_gsea(ews_de(c("wt.0", "ec5.2", "ec5.5", "ec5.6"))$up_wt),
+  gsea_ctrl = ews_gsea(ews_de(c("wt.0", "ec5.8", "ec5.10"))$up_wt)
+)
+
+saveRDS(gsea_results,
+        here("Data", "Sequencing", "GSEA_wt-v-end_DEupwt.rds"))
+
+#run on de genes that are up in EC5
+gsea_results = list(
+  gsea_wt_all = ews_gsea(ews_de(c("wt.0", "ec5.2", "ec5.5", "ec5.6", "ec5.8", "ec5.10"))$up_res),
+  
+  gsea_r2 = ews_gsea(ews_de(c("wt.0", "ec5.2"))$up_res),
+  gsea_r5 = ews_gsea(ews_de(c("wt.0", "ec5.5"))$up_res),
+  gsea_r6 = ews_gsea(ews_de(c("wt.0", "ec5.6"))$up_res),
+  
+  gsea_r8 = ews_gsea(ews_de(c("wt.0", "ec5.8"))$up_res),
+  gsea_r10 = ews_gsea(ews_de(c("wt.0", "ec5.10"))$up_res),
+  
+  gsea_exp = ews_gsea(ews_de(c("wt.0", "ec5.2", "ec5.5", "ec5.6"))$up_res),
+  gsea_ctrl = ews_gsea(ews_de(c("wt.0", "ec5.8", "ec5.10"))$up_res)
+)
+
+saveRDS(gsea_results,
+        here("Data", "Sequencing", "GSEA_wt-v-end_DEupres.rds"))
+
+
+#run on de genes that are up or down in EC5
+gsea_results = list(
+  gsea_wt_all = ews_gsea(ews_de(c("wt.0", "ec5.2", "ec5.5", "ec5.6", "ec5.8", "ec5.10"))$all),
+  
+  gsea_r2 = ews_gsea(ews_de(c("wt.0", "ec5.2"))$all),
+  gsea_r5 = ews_gsea(ews_de(c("wt.0", "ec5.5"))$all),
+  gsea_r6 = ews_gsea(ews_de(c("wt.0", "ec5.6"))$all),
+  
+  gsea_r8 = ews_gsea(ews_de(c("wt.0", "ec5.8"))$all),
+  gsea_r10 = ews_gsea(ews_de(c("wt.0", "ec5.10"))$all),
+  
+  gsea_exp = ews_gsea(ews_de(c("wt.0", "ec5.2", "ec5.5", "ec5.6"))$all),
+  gsea_ctrl = ews_gsea(ews_de(c("wt.0", "ec5.8", "ec5.10"))$all)
+)
+
+saveRDS(gsea_results,
+        here("Data", "Sequencing", "GSEA_wt-v-end_DEall.rds"))
+```
+
+
+Filter and clean results for easier analysis (by eye)
+
+```{r}
+#reload data
+rm(gsea_results)
+gsea_upres = readRDS(here("Data", "Sequencing", "GSEA_wt-v-end_DEupres.rds"))
+gsea_upwt = readRDS(here("Data", "Sequencing", "GSEA_wt-v-end_DEupwt.rds"))
+gsea_all = readRDS(here("Data", "Sequencing", "GSEA_wt-v-end_DEall.rds"))
+```
+
+```{r}
+#helper function to filter and clean stuff
+clean_gsea = function(data, group_label){
+  for(i in 1:length(data)){
+    comparison_label = names(data[i])
+    data[[i]] = data[[i]] %>%
+      filter(padj <= 0.05) %>% #keep only padj<=0.05
+      mutate(comparison = comparison_label, #label what comparison was being made
+             group = group_label) %>% #label if DE genes being analyzed were upreg in res or wt
+      mutate(comparison = case_when(comparison=="gsea_wt_all" ~ "wt_v_all", #make the labels more sensical
+                                    comparison=="gsea_r2" ~ "wt_v_r2",
+                                    comparison=="gsea_r5" ~ "wt_v_r5",
+                                    comparison=="gsea_r6" ~ "wt_v_r6",
+                                    comparison=="gsea_r8" ~ "wt_v_r8",
+                                    comparison=="gsea_r10" ~ "wt_v_r10",
+                                    comparison=="gsea_exp" ~ "wt_v_exp",
+                                    comparison=="gsea_ctrl" ~ "wt_v_ctrl",
+                                    TRUE~"NA"))
+  }
+  data = do.call(rbind, data) #combine all the df's into one
+  
+  return(data)
+}
+```
+
+```{r}
+#run the above function, combining both analyses done on upreg. in wt and in res
+filtered_gsea = rbind(clean_gsea(gsea_upres, "up_res"),
+                      clean_gsea(gsea_upwt, "up_wt"))
+
+View(filtered_gsea)
+
+filtered_gsea = filtered_gsea %>%
+  mutate(class = paste0(comparison, "-", group))
+```
+
+bar plots
+```{r}
+#experimental reps
+ggplot(filtered_gsea %>% filter(comparison != "wt_v_ctrl" & comparison != "wt_v_r8" & comparison != "wt_v_r10"),
+       aes(x=reorder(pathway, NES), y=NES, fill=class)) +
+  geom_bar(stat="identity") +
+  coord_flip() +
+  scale_fill_manual(values=c("#797B84", "#E6C0D4", "#FEBCB3", "#C990A7", "#BAA1A7")) +
+  labs(title="Gene Sets Enriched between Tx Cycle 0 and 10",
+       subtitle="WT vs Experimental Replicates",
+       y="Normalized Enrichment Score",
+       x="Gene Set",
+       fill="Comparison")
+ggsave(here("Figures", "VDC-EC Response", "Sequencing", "gsea_sets_experimental.png"),
+       width=9, height=5)
+
+
+#control reps
+ggplot(filtered_gsea %>% filter(comparison == "wt_v_ctrl" | comparison == "wt_v_r8" | comparison == "wt_v_r10"),
+       aes(x=reorder(pathway, NES), y=NES, fill=class)) +
+  geom_bar(stat="identity") +
+  coord_flip() +
+  scale_fill_manual(values=c("#667167", "#EEE5BF", "#9BD28D", "#C3BA92")) +
+  labs(title="Gene Sets Enriched between Tx Cycle 0 and 10",
+       subtitle="WT vs Control Replicates",
+       y="Normalized Enrichment Score",
+       x="Gene Set",
+       fill="Comparison")
+ggsave(here("Figures", "VDC-EC Response", "Sequencing", "gsea_sets_control.png"),
+       width=9, height=5)
+```
+
+boxplots
+```{r}
+#experimental
+ggplot(filtered_gsea %>% filter(comparison != "wt_v_ctrl" & comparison != "wt_v_r8" & comparison != "wt_v_r10"),
+       aes(x=reorder(set_class, NES), y=NES, col=class)) +
+  geom_boxplot(width=0.5, size=0.7) +
+  geom_point(position = position_jitterdodge(), 
+             size=2.5, alpha=1) +
+  scale_colour_manual(values=c("#797B84", "#E6C0D4", "#FEBCB3", "#C990A7", "#BAA1A7")) +
+  labs(title="Enrichment Score Distributions Among Gene Set Groups",
+       subtitle="WT vs Experimental Replicates",
+       x="Gene Set Group",
+       y="Normalized Enrichment Score",
+       col="Comparison")
+ggsave(here("Figures", "VDC-EC Response", "Sequencing", "gsea_groups_experimental.png"),
+       width=8, height=5)
+
+#control
+ggplot(filtered_gsea %>% filter(comparison == "wt_v_ctrl" | comparison == "wt_v_r8" | comparison == "wt_v_r10"),
+       aes(x=reorder(set_class, NES), y=NES, col=class)) +
+  geom_boxplot(width=0.5, size=0.7) +
+  geom_point(position = position_jitterdodge(), 
+             size=2.5, alpha=1) +
+  scale_colour_manual(values=c("#667167", "#EEE5BF", "#9BD28D", "#C3BA92")) +
+  labs(title="Enrichment Score Distributions Among Gene Set Groups",
+       subtitle="WT vs Control Replicates",
+       x="Gene Set Group",
+       y="Normalized Enrichment Score",
+       col="Comparison")
+ggsave(here("Figures", "VDC-EC Response", "Sequencing", "gsea_groups_control.png"),
+       width=8, height=5)
+```
+
+
+
+
+repeat but without the up and down DE separation
+```{r}
+filtered_gsea_all = clean_gsea(gsea_all, "all")
+```
+
+```{r}
+#bar plot of all indiv gene sets
+ggplot(filtered_gsea_all %>% filter(comparison != "wt_v_ctrl" & comparison != "wt_v_r8" &
+                                      comparison != "wt_v_r10" & comparison != "wt_v_all"),
+       aes(x=reorder(pathway, NES), y=NES, fill=comparison)) +
+  geom_bar(stat="identity") +
+  coord_flip() +
+  scale_fill_manual(values=c("#797B84", "#E6C0D4", "#FEBCB3", "#C990A7", "#BAA1A7")) +
+  labs(title="Gene Sets Enriched between Tx Cycle 0 and 10",
+       subtitle="WT vs Experimental Replicates",
+       y="Normalized Enrichment Score",
+       x="Gene Set",
+       fill="Comparison")
+ggsave(here("Figures", "VDC-EC Response", "Sequencing", "gsea_noupdown_sets_experimental.png"),
+       width=9, height=9)
+
+#boxplot of gene set groups
+ggplot(filtered_gsea_all %>% filter(comparison != "wt_v_ctrl" & comparison != "wt_v_r8" &
+                                      comparison != "wt_v_r10" & comparison != "wt_v_all"),
+       aes(x=reorder(set_class, NES), y=NES, col=comparison)) +
+  geom_boxplot(width=0.5, size=0.7) +
+  geom_point(position = position_jitterdodge(), 
+             size=2.5, alpha=1) +
+  scale_colour_manual(values=c("#797B84", "#E6C0D4", "#FEBCB3", "#C990A7", "#BAA1A7")) +
+  labs(title="Enrichment Score Distributions Among Gene Set Groups",
+       subtitle="WT vs Experimental Replicates",
+       x="Gene Set Group",
+       y="Normalized Enrichment Score",
+       col="Comparison")
+ggsave(here("Figures", "VDC-EC Response", "Sequencing", "gsea_noupdown_groups_experimental.png"),
+       width=8, height=5)
+```
+
+
+Look more closely at the sets that are enriched when comparing WT to experimental reps.
+
+```{r}
+filtered_gsea %>% 
+       filter(comparison != "wt_v_ctrl" & #exclude the comparisons to ctrl reps
+                comparison != "wt_v_r8" & 
+                comparison != "wt_v_r10")
+```
+
+"enrichment score (ES) represents the degree to which the genes in the set are overrepresented at the top or bottom of the ranked list."
+
+From this group, we've pulled out 9 significantly enriched pathways (ordered by decreasing NES):
+
+-`GATTGGY_NFY_Q6_01` from TF targets is *up in WT vs all exp EC5*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/GATTGGY_NFY_Q6_01.html
+(genes with this motif in their TSS; https://pmc.ncbi.nlm.nih.gov/articles/PMC2923337/)
+This motif is known to be associated with "histone-fold domain protein NF-Y, a ubiquitously expressed transcription factor" (https://www.nature.com/articles/s41467-019-10905-7). This gene tends to be enriched heavily in B lymphoblasts, and less so but still present in various immune cells, as well as lymphoma, lukemia, and colorectal adenocarcinoma. I couldn't find the gene NF-Y or NFY in the RNAseq count matrix and thus can't check differential expression of that gene alone.
+
+
+-`GAVISH_3CA_METAPROGRAM_EPITHELIAL_CELL_CYCLE` from computational cancer paths is *up in WT vs all exp EC5*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/GAVISH_3CA_METAPROGRAM_EPITHELIAL_CELL_CYCLE.html
+(https://www.nature.com/articles/s41586-023-06130-4)
+in several cancer types with intertumor het, people have found expression programs, or "sets of dozens of genes with coordinated variability in their expression", through scrnaseq. the authors look for meta programs, which are ITH expr programs that are observed across cancer types. 
+This gene set includes genes that are regulate cc in epithelial cells maybe??
+
+-`ZNF618_TARGET_GENES` from GTRD is *up in R5*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/ZNF618_TARGET_GENES.html
+(genes with 1+ binding sites in their promoter region)
+associated with Mixed Phenotype Acute Leukemia, B/Myeloid and Nut Midline Carcinoma (https://www.genecards.org/cgi-bin/carddisp.pl?gene=ZNF618)
+
+-`GAVISH_3CA_METAPROGRAM_B_CELLS_CELL_CYCLE` from computational cancer paths is *up in WT vs all exp EC5*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/GAVISH_3CA_METAPROGRAM_B_CELLS_CELL_CYCLE.html
+(genes upregulated in various tumors)
+
+- `HALLMARK_MYOGENESIS` *up in R6*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/HALLMARK_MYOGENESIS.html
+(genes involved in dev of skeletal muscle)
+
+- `HALLMARK_IL6_JAK_STAT3_SIGNALING` *up in R2*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/HALLMARK_IL6_JAK_STAT3_SIGNALING.html
+(genes regulated by IL6)
+
+-`GAVISH_3CA_METAPROGRAM_CD8_T_CELLS_CELL_CYCLE` from computational cancer paths is *up in WT vs all exp EC5*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/GAVISH_3CA_METAPROGRAM_CD8_T_CELLS_CELL_CYCLE.html
+(genes upregulated in various tumors)
+
+- `HALLMARK_APICAL_JUNCTION` *up in R2*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/HALLMARK_APICAL_JUNCTION.html
+https://pubmed.ncbi.nlm.nih.gov/32240623/
+(genes involved in cell-cell adhesion)
+
+- `MODULE_88` from comp cancer paths is *up in WT compared to R6*: https://www.gsea-msigdb.org/gsea/msigdb/human/geneset/MODULE_88.html
+(Heart, liver, kidney and pancreas metabolic and xenobiotic response genes) https://robotics.stanford.edu/~erans/cancer/modules/module_88
+genes included in this set tend to relate to extracellular space, plasma proteins, and response to chemical substance based on GO annotations (see prev link). found primarily in liver cancer tissues
+
+
+# Gene Ontology/Panther bw WT and end-points
+
+```{r}
+library("org.Hs.eg.db")
+de_wt_ec5 = readRDS(here("Data", "Sequencing", "de_ebseq_wt-v-ec5.rds"))
+```
+
+```{r}
+go_res = list()
+for(i in 1:length(de_wt_ec5)){
+  go_res[[i]] = list(up=NA, down=NA, all=NA)
+  names(go_res)[i] = names(de_wt_ec5[i])
+  go_res[[i]][["up"]] = enrichGO(gene=de_wt_ec5[[i]][["up"]], #vector of genes to analyze
+                                 OrgDb = "org.Hs.eg.db", #database to reference (human genes here)
+                                 keyType= "SYMBOL", #how the gene names are presented, see keytypes(org.Hs.eg.db) for options
+                                 ont = "BP", #BP (biol. processes), MP (molec fx), CC (cellular component), or ALL
+                                 pAdjustMethod = "fdr")@result #adjust p by FDR; store the df of results
+  
+  go_res[[i]][["down"]] = enrichGO(gene=de_wt_ec5[[i]][["down"]], 
+                                   OrgDb = "org.Hs.eg.db",
+                                   keyType= "SYMBOL",
+                                   ont = "BP", 
+                                   pAdjustMethod = "fdr")@result
+    
+  go_res[[i]][["all"]] = enrichGO(gene=c(de_wt_ec5[[i]][["down"]], 
+                                         de_wt_ec5[[i]][["up"]]), 
+                                  OrgDb = "org.Hs.eg.db",
+                                  keyType= "SYMBOL", 
+                                  pAdjustMethod = "fdr")@result
+
+}
+
+saveRDS(go_res, here("Data", "Tx Responses", "gene_ont_wt-v-ec5.rds"))
+
+go_res = readRDS(here("Data", "Tx Responses", "gene_ont_wt-v-ec5.rds"))
+```
+
+gene ratio = how many genes from input genes are in this path 
+bg/bkg ratio = n genes in GO term
+
+Plot the results (everything statistically signif. (padj <=0.01))
+
+```{r}
+plot_go = function(data, alpha, er, group){
+  data = data[order(data$Count, decreasing = TRUE),] %>%
+    filter(p.adjust <= alpha) %>%
+    mutate(Desciption = factor(Description, ordered=TRUE,
+                               levels = data[order(data$Count, decreasing = TRUE),"Description"]))
+  
+  
+  
+  ggplot(data, aes(x=Count, fill=p.adjust,
+                   y=fct_reorder(Description, Count))) +
+    geom_col() +
+    scale_fill_gradient(low="#005f73", high="#caf0f8") +
+    labs(title=paste("Gene Ontology for WT vs", er),
+         subtitle = paste(group, "DE genes; alpha =", alpha),
+         y="Group",
+         x="# DE Genes in Group",
+         fill="P.Adj") +
+    theme(axis.text=element_text(size=12))
+  
+    ggsave(here("Figures", "VDC-EC Response", "Sequencing",
+                paste0("go_wt-v-",tolower(er), "_de-", tolower(group), ".png")),
+           width=12, height=8)
+}
+```
+
+```{r}
+for(i in 1:5){ #go through each ER
+  for(j in 1:3){ #go through up, down, and all subsets
+    plot_go(data = go_res[[i]][[j]],
+            alpha=0.01,
+            er=toupper(names(go_res)[i]),
+            group = tools::toTitleCase(names(go_res[[i]][j]))
+            )
+  }
+}
+```
+
+Find similarities among groups
+```{r}
+#filter all stat sig results
+go_sig = go_res
+for(i in 1:5){
+  for(j in 1:3){
+    go_sig[[i]][[j]] = go_sig[[i]][[j]] %>%
+      filter(p.adjust <= 0.01)
+  }
+}
+```
+
+All DE genes
+```{r}
+#similarities between all experimental reps
+base::intersect(base::intersect(go_sig[["ec5.2"]][["all"]]$Description, 
+                                go_sig[["ec5.5"]][["all"]]$Description),
+                go_sig[["ec5.6"]][["all"]]$Description)
+
+#similarities between all ctrl reps
+print("##########")
+base::intersect(go_sig[["ec5.8"]][["all"]]$Description, 
+                go_sig[["ec5.10"]][["all"]]$Description)
+```
+
+Up DE genes
+```{r}
+#similarities between all experimental reps
+base::intersect(base::intersect(go_sig[["ec5.2"]][["up"]]$Description, 
+                                go_sig[["ec5.5"]][["up"]]$Description),
+                go_sig[["ec5.6"]][["up"]]$Description)
+
+#similarities between all ctrl reps
+print("##########")
+base::intersect(go_sig[["ec5.8"]][["up"]]$Description, 
+                go_sig[["ec5.10"]][["up"]]$Description)
+```
+
+Down DE genes
+```{r}
+#similarities between all experimental reps
+base::intersect(base::intersect(go_sig[["ec5.2"]][["down"]]$Description, 
+                                go_sig[["ec5.5"]][["down"]]$Description),
+                go_sig[["ec5.6"]][["down"]]$Description)
+
+#similarities between all ctrl reps
+print("##########")
+base::intersect(go_sig[["ec5.8"]][["down"]]$Description, 
+                go_sig[["ec5.10"]][["down"]]$Description)
+```
+
+
+# GO for signatures
+
+```{r}
+de_per_drug = readRDS(here("Data", "Sequencing", 
+                          paste0("de_ebseq_0.2.rds")))
+
+#replace empty vectors with NA
+for(i in 1:length(de_per_drug)){
+  if(length(de_per_drug[[i]][["up"]]) == 0){de_per_drug[[i]][["up"]] = NA}
+  if(length(de_per_drug[[i]][["down"]]) == 0){de_per_drug[[i]][["down"]] = NA}
+}
+```
+
+```{r}
+go_signatures = list()
+
+for(i in 16:length(de_per_drug)){
+  go_signatures[[i]] = list(up=NA, down=NA, all=NA)
+  names(go_signatures)[i] = names(de_per_drug[i])
+  
+  print(names(de_per_drug)[i])
+  print("up")
+  if(unique(is.na(de_per_drug[[i]][["up"]])) == FALSE){
+  go_signatures[[i]][["up"]] = enrichGO(gene=de_per_drug[[i]][["up"]], #vector of genes to analyze
+                                 OrgDb = "org.Hs.eg.db", #database to reference (human genes here)
+                                 keyType= "SYMBOL", #how the gene names are presented, see keytypes(org.Hs.eg.db) for options
+                                 ont = "BP", #BP (biol. processes), MP (molec fx), CC (cellular component), or ALL
+                                 pAdjustMethod = "fdr")@result #adjust p by FDR; store the df of results
+  
+  } else {go_signatures[[i]][["up"]] = NA}
+  
+  print("down")
+  if(unique(is.na(de_per_drug[[i]][["down"]])) == FALSE){
+  go_signatures[[i]][["down"]] = enrichGO(gene=de_per_drug[[i]][["down"]], 
+                                   OrgDb = "org.Hs.eg.db",
+                                   keyType= "SYMBOL",
+                                   ont = "BP", 
+                                   pAdjustMethod = "fdr")@result
+  } else {go_signatures[[i]][["down"]] = NA}
+    
+  print("all")
+  if((unique(is.na(de_per_drug[[i]][["down"]])) == FALSE) &
+     (unique(is.na(de_per_drug[[i]][["up"]])) == FALSE)){
+  go_signatures[[i]][["all"]] = enrichGO(gene=c(de_per_drug[[i]][["down"]], 
+                                         de_per_drug[[i]][["up"]]), 
+                                  OrgDb = "org.Hs.eg.db",
+                                  keyType= "SYMBOL", 
+                                  pAdjustMethod = "fdr")@result
+  } else {go_signatures[[i]][["all"]] = NA}
+  
+}
+
+# which(names(de_per_drug)=="Galanthamine") #stopped here
+#No gene sets have size between 10 and 500 ...
+# --> return NULL...
+# Error in enrichGO(gene = de_per_drug[[i]][["up"]], OrgDb = "org.Hs.eg.db",  : 
+#   no applicable method for `@` applied to an object of class "NULL"
+
+#saved up to Galanthamine up
+saveRDS(go_signatures, here("Data", "Tx Responses", "gene_ont_signatures.rds"))
+```
+

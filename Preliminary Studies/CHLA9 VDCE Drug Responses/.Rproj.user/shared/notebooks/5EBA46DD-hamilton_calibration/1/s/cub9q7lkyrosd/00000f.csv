@@ -1,0 +1,7 @@
+"0","dr_man_raw = read_xlsx(here(""Data"", ""0_WT_vdc_ec_manual.xlsx""))[c(34:49),c(2:25)]
+"
+"2","New names:"
+"0","dr_man_raw = read_xlsx(here(""Data"", ""0_WT_vdc_ec_manual.xlsx""))[c(34:49),c(2:25)]"
+"2","New names:"
+"0","dr_ham_raw = read_xlsx(here(""Data"", ""0_WT_vdc_ec_hamilton.xlsx""))[c(34:49),c(2:25)]"
+"2","New names:"
