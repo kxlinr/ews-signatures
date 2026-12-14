@@ -953,3 +953,253 @@ ggplot(plot_delta %>% filter(ev_rep=="8"|ev_rep=="9"|ev_rep=="10"),
 ggsave(here("Figures", "Collateral Response", "cs_boxplot_l2fc_by_class_ctrl_only.png"),
        height=8, width=10)
 ```
+
+
+
+
+
+# Normalize to Controls at Each Time Point
+
+## Process Data
+
+reload previous data
+```{r}
+auc=readRDS(here("Data", "Collateral Screens", "cs_auc.rds"))
+auc[which(auc$cycle=="EC5" & auc$ev_rep==9 & 
+             auc$drug=="Cyclophosphamide"), "auc"] = NA
+auc[which(auc$cycle=="EC5" & auc$ev_rep==9 & 
+             auc$drug=="Na Thiosulfate"), "auc"] = NA
+nrow(auc[is.na(auc$auc),])/nrow(auc[!is.na(auc$auc),])
+
+data_av = readRDS(here("Data","Collateral Screens","av_trip.rds"))
+#from data_av, keep only the drugs not in `auc`
+mult_conc = paste(unique(auc$drug))
+non_auc_av = data_av[!(data_av$drug %in% mult_conc),]
+length(unique(non_auc_av$drug)) + length(mult_conc) #should = 50
+length(mult_conc) == length(unique(auc$drug)) #should be true
+```
+
+
+Define fx
+```{r}
+#normalize to controls and by WT using the following
+#log2(Rt/median Ct)
+#also log2(Rt/R0) - log2(Ct/R0), but since R0 is the same for all reps, we can simplify the equation
+norm_to_ctrl = function(data, data_type=c("AUC", "Normalized Luminescence")){
+  #make df to store results in
+  results = data.frame(cycle=NA,
+                       drug=NA,
+                       ev_rep=NA,
+                       ctrld_val = NA,
+                       type=data_type)
+  
+  #extract info we need to loop
+  cycles = unique(data$cycle)
+  drugs = unique(data$drug)
+  
+  for(i in 1:length(cycles)){ #go through cycles
+    res_cyc = data.frame(cycle=NA,
+                       drug=NA,
+                       ev_rep=NA,
+                       ctrld_val = NA,
+                       type=data_type)
+    for(j in 1:length(drugs)){
+      res_er = data.frame(cycle=NA,
+                       drug=NA,
+                       ev_rep=NA,
+                       ctrld_val = NA,
+                       type=data_type)
+      for(k in 1:10){ #go through each ER
+         #subset data
+         sub = data %>%
+            filter(cycle==cycles[i] &
+                     (ev_rep==k |
+                      ev_rep == 8|ev_rep==9|ev_rep==10) &
+                   drug==drugs[j])
+
+         if(data_type=="AUC"){
+           #get the WT value
+           wt_val = unique(data %>%
+           filter(cycle=="WT",
+                  drug==drugs[j]) %>%
+           select(auc))
+            
+           #get experimental rep value and median of ctrls
+           x_val = sub$auc[which(sub$ev_rep==k)]
+           c_val = median(sub$auc[which(sub$ev_rep==8|sub$ev_rep==9|sub$ev_rep==10)])
+            
+         } else { #for normalize luminescence values
+           #get the WT value
+           wt_val = unique(data %>%
+           filter(cycle=="WT",
+                  drug==drugs[j]) %>%
+           select(value_norm))
+            
+           #get experimental rep value and median of ctrls
+           x_val = sub$value_norm[which(sub$ev_rep==k)]
+           c_val = median(sub$value_norm[which(sub$ev_rep==8|sub$ev_rep==9|sub$ev_rep==10)])
+         }
+         
+         
+         res_er[k,] = data.frame(cycle=paste0(cycles[i]),
+                              drug=paste0(drugs[j]),
+                              ev_rep=k,
+                              ctrld_val = log(x_val/c_val, base=2),
+                              type=data_type)
+         
+      } #next ev_rep
+      res_cyc = rbind(res_cyc, res_er)
+    } #next drug
+    results = rbind(results, res_cyc)
+  } #next cycle
+ 
+  results = results %>%
+    drop_na(cycle) #drop the extra rows added when creating the empty dfs
+  
+  return(results)
+}
+```
+
+Normalize AUC and normalized lumi data
+```{r}
+auc_ctrld = norm_to_ctrl(auc, data_type="AUC")
+#check the resulting df
+range(na.omit(auc_ctrld$ctrld_val))
+nrow(auc_ctrld[is.na(auc_ctrld$ctrld_val),])
+nrow(auc_ctrld[!is.na(auc_ctrld$ctrld_val),])
+```
+
+```{r}
+non_auc_ctrld = norm_to_ctrl(non_auc_av, "Normalized Luminescence")
+#check the resulting df
+range(na.omit(non_auc_ctrld$ctrld_val))
+nrow(non_auc_ctrld[is.na(non_auc_ctrld$ctrld_val),])
+nrow(non_auc_ctrld[!is.na(non_auc_ctrld$ctrld_val),])
+```
+
+Concatenate data
+```{r}
+ctrld = rbind(auc_ctrld, non_auc_ctrld) #combine the 2 data types
+rm(auc_ctrld, non_auc_ctrld, non_auc_av)
+```
+
+adjust column types/params
+```{r}
+summary(ctrld)
+ctrld = ctrld %>%
+  mutate(cycle = factor(cycle, ordered=TRUE,
+                      levels=c("WT", "VDC1", "EC1",
+                                   "VDC2", "EC2",
+                                   "VDC3", "EC3",
+                                   "VDC4", "EC4",
+                                   "VDC5", "EC5")),
+         ev_rep = factor(ev_rep, ordered=TRUE,
+                         levels=seq(1:10)),
+         cycle_num = case_when(cycle=="WT"~0,
+                               cycle=="VDC1"~1,
+                               cycle=="EC1"~2,
+                               cycle=="VDC2"~3,
+                               cycle=="EC2"~4,
+                               cycle=="VDC3"~5,
+                               cycle=="EC3"~6,
+                               cycle=="VDC4"~7,
+                               cycle=="EC4"~8,
+                               cycle=="VDC5"~9,
+                               cycle=="EC5"~10))
+summary(ctrld)
+```
+
+save
+```{r}
+saveRDS(ctrld, here("Data", "Collateral Screens", "normalized_to_ctrl_per_tp.rds"))
+ctrld = readRDS(here("Data", "Collateral Screens", "normalized_to_ctrl_per_tp.rds"))
+```
+
+
+## Plots
+
+heatmap again
+
+```{r}
+#reformat
+ctrld = ctrld %>%
+  mutate(id = paste0(cycle,"_",ev_rep))
+
+ctrld_ht = pivot_wider(ctrld %>% filter(cycle!="WT"),
+                       id_cols=id,
+                       names_from=drug,
+                       values_from=ctrld_val)#log2fc)
+
+#set rownames to be the sample (cycle, then ev rep)
+# target = c("WT_1", "VDC1_1", "EC1_1", "VDC2_1", "EC2_1", "VDC3_1", "EC3_1", "VDC4_1", "EC4_1", "VDC5_1", "EC5_1",
+#            "WT_2", "VDC1_2", "EC1_2", "VDC2_2", "EC2_2", "VDC3_2", "EC3_2", "VDC4_2", "EC4_2", "VDC5_2", "EC5_2",
+#            "WT_3", "VDC1_3", "EC1_3", "VDC2_3", "EC2_3", "VDC3_3", "EC3_3", "VDC4_3", "EC4_3", "VDC5_3", "EC5_3",
+#            "WT_4", "VDC1_4", "EC1_4", "VDC2_4", "EC2_4", "VDC3_4", "EC3_4", "VDC4_4", "EC4_4", "VDC5_4", "EC5_4",
+#            "WT_5", "VDC1_5", "EC1_5", "VDC2_5", "EC2_5", "VDC3_5", "EC3_5", "VDC4_5", "EC4_5", "VDC5_5", "EC5_5",
+#            "WT_6", "VDC1_6", "EC1_6", "VDC2_6", "EC2_6", "VDC3_6", "EC3_6", "VDC4_6", "EC4_6", "VDC5_6", "EC5_6",
+#            "WT_7", "VDC1_7", "EC1_7", "VDC2_7", "EC2_7", "VDC3_7", "EC3_7", "VDC4_7", "EC4_7", "VDC5_7", "EC5_7",
+#            "WT_8", "VDC1_8", "EC1_8", "VDC2_8", "EC2_8", "VDC3_8", "EC3_8", "VDC4_8", "EC4_8", "VDC5_8", "EC5_8",
+#            "WT_9", "VDC1_9", "EC1_9", "VDC2_9", "EC2_9", "VDC3_9", "EC3_9", "VDC4_9", "EC4_9", "VDC5_9", "EC5_9",
+#            "WT_10", "VDC1_10", "EC1_10", "VDC2_10", "EC2_10", "VDC3_10", "EC3_10", "VDC4_10", "EC4_10", "VDC5_10", "EC5_10")
+target = c("VDC1_1", "EC1_1", "VDC2_1", "EC2_1", "VDC3_1", "EC3_1", "VDC4_1", "EC4_1", "VDC5_1", "EC5_1",
+           "VDC1_2", "EC1_2", "VDC2_2", "EC2_2", "VDC3_2", "EC3_2", "VDC4_2", "EC4_2", "VDC5_2", "EC5_2",
+           "VDC1_3", "EC1_3", "VDC2_3", "EC2_3", "VDC3_3", "EC3_3", "VDC4_3", "EC4_3", "VDC5_3", "EC5_3",
+           "VDC1_4", "EC1_4", "VDC2_4", "EC2_4", "VDC3_4", "EC3_4", "VDC4_4", "EC4_4", "VDC5_4", "EC5_4",
+           "VDC1_5", "EC1_5", "VDC2_5", "EC2_5", "VDC3_5", "EC3_5", "VDC4_5", "EC4_5", "VDC5_5", "EC5_5",
+           "VDC1_6", "EC1_6", "VDC2_6", "EC2_6", "VDC3_6", "EC3_6", "VDC4_6", "EC4_6", "VDC5_6", "EC5_6",
+           "VDC1_7", "EC1_7", "VDC2_7", "EC2_7", "VDC3_7", "EC3_7", "VDC4_7", "EC4_7", "VDC5_7", "EC5_7",
+           "VDC1_8", "EC1_8", "VDC2_8", "EC2_8", "VDC3_8", "EC3_8", "VDC4_8", "EC4_8", "VDC5_8", "EC5_8",
+           "VDC1_9", "EC1_9", "VDC2_9", "EC2_9", "VDC3_9", "EC3_9", "VDC4_9", "EC4_9", "VDC5_9", "EC5_9",
+           "VDC1_10", "EC1_10", "VDC2_10", "EC2_10", "VDC3_10", "EC3_10", "VDC4_10", "EC4_10", "VDC5_10", "EC5_10")
+
+#set column order to group drugs by mech/category
+paths = readxl::read_xlsx(here("Experimental Protocols", "Experimental Phase",
+                       "reorganizing drug list.xlsx")) %>%
+  filter(drug != "DMSO" & drug != "STS" & drug != "Sodium thiosulfate")
+col_order = paths$drug
+
+ctrld_ht = ctrld_ht %>%
+  select(id, all_of(col_order))
+
+
+#format for pheatmap
+ctrld_ht = ctrld_ht %>% 
+  slice(order(factor(id, levels = target)))
+rows = ctrld_ht$id
+ctrld_ht = ctrld_ht %>% select(-id)
+rownames(ctrld_ht) = rows
+```
+
+plot it
+```{r}
+pal = colorRampPalette(c("#3b28cc", "#2667ff", "#72ddf7",
+                         "white",
+                         "#ffa5ab", "#d10000", "#941b0c"))(35)
+breaks_ntc = c(seq(min(ctrld$ctrld_val, na.rm=T), 0, length.out=ceiling(35/2) + 1),
+           seq(max(ctrld$ctrld_val, na.rm=T)/35, max(ctrld$ctrld_val, na.rm=T), length.out=floor(25/2)))
+
+ht_height = 14
+
+
+#delta (time point - wt)
+pheatmap::pheatmap(ctrld_ht,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change from WT",
+                   main="Collateral Drug Screen (Normalized to Ctrls per Time Point)",
+                   angle_col = 315,
+                   color = pal, breaks=breaks_ntc,
+                   na_col="#6c584c")
+pheatmap::pheatmap(ctrld_ht,
+                   cluster_rows=FALSE,
+                   cluster_cols=FALSE,
+                   legend_labels="Change from WT",
+                   main="Collateral Drug Screen (Normalized to Ctrls per Time Point)",
+                   angle_col = 315,
+                   color = pal, breaks=breaks_ntc,
+                   na_col="#6c584c",
+                   filename = here("Figures", "Collateral Response",
+                                   "cs_heatmap_ntc.png"),
+                   width=12, height=ht_height)
+```
+
